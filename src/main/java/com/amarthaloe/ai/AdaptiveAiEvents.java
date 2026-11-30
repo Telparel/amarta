@@ -1,17 +1,26 @@
 package com.amarthaloe.ai;
 
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.entity.ai.util.DefaultRandomPos;
+import net.minecraft.world.entity.monster.AbstractSkeleton;
+import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.entity.projectile.AbstractArrow;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -21,13 +30,13 @@ import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 
 @EventBusSubscriber(modid = "amarthaloe", bus = EventBusSubscriber.Bus.GAME)
 public class AdaptiveAiEvents {
 
+    private static final String TAG_BUFFED = "amarthaloe_ai_buffed";
     private static int ambushCheckTicks = 0;
 
     // Строгий фильтр: только ванильные враждебные мобы (без боссов и модовых мобов)
@@ -39,6 +48,34 @@ public class AdaptiveAiEvents {
         return key != null && "minecraft".equals(key.getNamespace());
     }
 
+    public static boolean isRangedMob(Monster mob) {
+        return mob instanceof AbstractSkeleton || mob instanceof Pillager;
+    }
+
+    private static void applyBaselineBuff(Monster mob) {
+        CompoundTag data = mob.getPersistentData();
+        if (data.getBoolean(TAG_BUFFED) || NemesisManager.isNemesis(mob)) return;
+        data.putBoolean(TAG_BUFFED, true);
+
+        if (mob.getAttribute(Attributes.MAX_HEALTH) != null) {
+            double hp = mob.getAttribute(Attributes.MAX_HEALTH).getBaseValue() * 1.35;
+            mob.getAttribute(Attributes.MAX_HEALTH).setBaseValue(hp);
+            mob.setHealth((float) hp);
+        }
+        if (mob.getAttribute(Attributes.ATTACK_DAMAGE) != null) {
+            double dmg = mob.getAttribute(Attributes.ATTACK_DAMAGE).getBaseValue() * 1.30;
+            mob.getAttribute(Attributes.ATTACK_DAMAGE).setBaseValue(dmg);
+        }
+        if (mob.getAttribute(Attributes.MOVEMENT_SPEED) != null) {
+            double spd = mob.getAttribute(Attributes.MOVEMENT_SPEED).getBaseValue() * 1.12;
+            mob.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(Math.min(0.36, spd));
+        }
+        if (mob.getAttribute(Attributes.FOLLOW_RANGE) != null) {
+            double range = Math.max(32.0, mob.getAttribute(Attributes.FOLLOW_RANGE).getBaseValue());
+            mob.getAttribute(Attributes.FOLLOW_RANGE).setBaseValue(range);
+        }
+    }
+
     @SubscribeEvent
     public static void onEntityJoin(EntityJoinLevelEvent event) {
         if (event.getLevel().isClientSide()) return;
@@ -48,20 +85,20 @@ public class AdaptiveAiEvents {
             if (isEligibleVanillaMob(shooter) && shooter.getTarget() instanceof ServerPlayer target) {
                 Vec3 targetVel = target.getDeltaMovement();
                 double dist = shooter.distanceTo(target);
-                double flightTime = Math.min(25.0, dist / 1.6);
-                Vec3 predicted = target.position().add(targetVel.scale(flightTime * 0.65));
+                double flightTime = Math.min(25.0, dist / 1.7);
+                Vec3 predicted = target.position().add(targetVel.scale(flightTime * 0.75));
                 Vec3 dir = predicted.add(0, target.getBbHeight() * 0.5, 0).subtract(arrow.position()).normalize();
-                double speed = arrow.getDeltaMovement().length();
-                arrow.setDeltaMovement(dir.scale(Math.max(1.4, speed)));
+                double speed = Math.max(1.6, arrow.getDeltaMovement().length());
+                arrow.setDeltaMovement(dir.scale(speed));
             }
             return;
         }
 
-        // 2. Инъекция адаптивного ИИ в ванильных мобов
+        // 2. Усиление и инъекция адаптивного ИИ
         if (isEligibleVanillaMob(event.getEntity())) {
             Monster mob = (Monster) event.getEntity();
-            mob.goalSelector.addGoal(1, new TacticalRetreatGoal(mob));
-            mob.goalSelector.addGoal(2, new TacticalFlankAndRushGoal(mob));
+            applyBaselineBuff(mob);
+            mob.goalSelector.addGoal(3, new AdaptiveCombatGoal(mob));
         }
     }
 
@@ -69,9 +106,18 @@ public class AdaptiveAiEvents {
     public static void onIncomingDamage(LivingIncomingDamageEvent event) {
         if (event.getEntity().level().isClientSide()) return;
 
-        // Игрок заблокировал удар щитом
+        // Игрок блокирует удар щитом -> записываем профиль + шанс сбить щит
         if (event.getEntity() instanceof ServerPlayer sp && sp.isBlocking()) {
             PlayerCombatProfile.recordShieldBlock(sp.getUUID());
+            if (event.getSource().getEntity() instanceof Monster attacker && isEligibleVanillaMob(attacker)
+                    && !event.getSource().is(DamageTypeTags.IS_PROJECTILE)) {
+                float breakChance = NemesisManager.isNemesis(attacker) ? 0.65f : 0.35f;
+                if (sp.level().random.nextFloat() < breakChance) {
+                    sp.getCooldowns().addCooldown(Items.SHIELD, 50);
+                    sp.stopUsingItem();
+                    sp.level().playSound(null, sp.blockPosition(), SoundEvents.SHIELD_BREAK, SoundSource.PLAYERS, 0.9f, 1.0f);
+                }
+            }
             return;
         }
 
@@ -83,7 +129,7 @@ public class AdaptiveAiEvents {
             boolean isFire = event.getSource().is(DamageTypeTags.IS_FIRE);
             PlayerCombatProfile.recordHit(attacker.getUUID(), isProj, isFire, event.getAmount());
 
-            // Оповещаем отряд в радиусе 20 блоков
+            // Оповещаем отряд в радиусе 24 блоков
             alertSquad(mob, attacker);
 
             // Адаптивные сопротивления Немезиды
@@ -97,7 +143,7 @@ public class AdaptiveAiEvents {
                     event.setAmount(event.getAmount() * 0.45f);
                 }
                 if (!isProj && traits.contains("THORNS_MELEE")) {
-                    attacker.hurt(mob.damageSources().thorns(mob), 2.0f + NemesisManager.getLevel(mob) * 0.5f);
+                    attacker.hurt(mob.damageSources().thorns(mob), 2.5f + NemesisManager.getLevel(mob) * 0.6f);
                 }
             }
         }
@@ -115,7 +161,7 @@ public class AdaptiveAiEvents {
             return;
         }
 
-        // 2. Игрок убил Немезиду -> 25% шанс «обмануть смерть» и вернуться позже ещё сильнее
+        // 2. Игрок убил Немезиду -> 25% шанс «обмануть смерть»
         if (event.getEntity() instanceof Monster deadMob && NemesisManager.isNemesis(deadMob)
                 && event.getSource().getEntity() instanceof ServerPlayer killer) {
             if (deadMob.level() instanceof ServerLevel sl) {
@@ -134,12 +180,11 @@ public class AdaptiveAiEvents {
     @SubscribeEvent
     public static void onServerTick(ServerTickEvent.Post event) {
         ambushCheckTicks++;
-        if (ambushCheckTicks % 400 != 0) return; // Проверка раз в 20 секунд
+        if (ambushCheckTicks % 400 != 0) return;
 
         NemesisStorage storage = NemesisStorage.get(event.getServer());
         for (ServerPlayer sp : event.getServer().getPlayerList().getPlayers()) {
             if (sp.isCreative() || sp.isSpectator()) continue;
-            // Засады чаще происходят ночью или вдали от спавна
             if (sp.level().isDay() && sp.level().random.nextFloat() < 0.7f) continue;
 
             NemesisStorage.NemesisRecord ready = storage.popReadyAmbush(sp.getStringUUID(), sp.level().getGameTime());
@@ -150,7 +195,7 @@ public class AdaptiveAiEvents {
     }
 
     private static void alertSquad(Monster source, ServerPlayer target) {
-        AABB box = source.getBoundingBox().inflate(20.0);
+        AABB box = source.getBoundingBox().inflate(24.0);
         List<Monster> allies = source.level().getEntitiesOfClass(Monster.class, box, m -> m != source && isEligibleVanillaMob(m));
         for (Monster ally : allies) {
             if (ally.getTarget() == null) {
@@ -159,109 +204,107 @@ public class AdaptiveAiEvents {
         }
     }
 
-    // --- GOAL 1: ТАКТИЧЕСКОЕ ОТСТУПЛЕНИЕ (ПРИМАНКА К СОЮЗНИКАМ + ПОБЕГ НЕМЕЗИДЫ) ---
-    private static class TacticalRetreatGoal extends Goal {
-        private final Monster mob;
-        private int cooldown = 0;
-
-        TacticalRetreatGoal(Monster mob) {
-            this.mob = mob;
-            this.setFlags(EnumSet.of(Flag.MOVE));
-        }
-
-        @Override
-        public boolean canUse() {
-            if (cooldown > 0) {
-                cooldown--;
-                return false;
-            }
-            LivingEntity target = mob.getTarget();
-            if (!(target instanceof ServerPlayer sp)) return false;
-            float hpRatio = mob.getHealth() / mob.getMaxHealth();
-            return hpRatio < 0.35f && PlayerCombatProfile.get(sp.getUUID()).prefersMelee();
-        }
-
-        @Override
-        public void tick() {
-            LivingEntity target = mob.getTarget();
-            if (!(target instanceof ServerPlayer sp)) return;
-
-            // Если Немезида смогла оторваться на 22+ блока при низком ХП — она сбегает и усиливается
-            if (NemesisManager.isNemesis(mob) && mob.distanceTo(sp) > 22.0 && mob.level() instanceof ServerLevel sl) {
-                NemesisManager.archiveForReturn(mob, sl, sp.getStringUUID(), 1);
-                sp.sendSystemMessage(Component.literal("§4☠ [Немезида] §c" + mob.getPersistentData().getString(NemesisManager.TAG_BASE_NAME) + " §fскрылся в тенях, запомнив ваш стиль боя!"));
-                mob.discard();
-                return;
-            }
-
-            if (mob.tickCount % 12 != 0) return;
-
-            // Ищем ближайшую группу союзников, чтобы заманить туда игрока
-            List<Monster> allies = mob.level().getEntitiesOfClass(Monster.class, mob.getBoundingBox().inflate(24.0),
-                    m -> m != mob && m.getHealth() / m.getMaxHealth() > 0.6f);
-
-            Vec3 dest;
-            if (!allies.isEmpty()) {
-                dest = allies.get(0).position();
-            } else {
-                Vec3 away = mob.position().subtract(sp.position()).normalize().scale(12.0);
-                dest = mob.position().add(away);
-            }
-            mob.getNavigation().moveTo(dest.x, dest.y, dest.z, 1.3);
-        }
-
-        @Override
-        public void stop() {
-            cooldown = 60;
-        }
-    }
-
-    // --- GOAL 2: СКРЫТНОСТЬ, ФЛАНКИНГ, ОБХОД ЩИТА И ЗИГЗАГ-РАШ ---
-    private static class TacticalFlankAndRushGoal extends Goal {
+    // Единая неблокирующая цель адаптивного боя (не вызывает зависаний!)
+    private static class AdaptiveCombatGoal extends Goal {
         private final Monster mob;
         private int flankSide;
+        private int lungeCooldown = 40;
+        private int tacticalCooldown = 0;
 
-        TacticalFlankAndRushGoal(Monster mob) {
+        AdaptiveCombatGoal(Monster mob) {
             this.mob = mob;
             this.flankSide = (mob.getId() % 2 == 0) ? 1 : -1;
         }
 
         @Override
         public boolean canUse() {
-            return mob.getTarget() instanceof ServerPlayer;
+            return mob.getTarget() instanceof ServerPlayer && mob.isAlive();
         }
 
         @Override
         public void tick() {
             if (!(mob.getTarget() instanceof ServerPlayer sp)) return;
 
-            // 1. Скрытность: молчим, пока находимся за спиной игрока
+            if (lungeCooldown > 0) lungeCooldown--;
+            if (tacticalCooldown > 0) tacticalCooldown--;
+
+            double dist = mob.distanceTo(sp);
+
+            // 1. Скрытность: молчим, пока подкрадываемся за спиной игрока
             Vec3 playerLook = sp.getLookAngle().normalize();
             Vec3 toMob = mob.position().subtract(sp.position()).normalize();
             boolean behindPlayer = playerLook.dot(toMob) < -0.15;
-            mob.setSilent(behindPlayer && mob.distanceTo(sp) > 3.5);
+            mob.setSilent(behindPlayer && dist > 3.2);
 
-            if (mob.tickCount % 12 != 0) return;
-
-            double dist = mob.distanceTo(sp);
-            PlayerCombatProfile.Stats prof = PlayerCombatProfile.get(sp.getUUID());
-
-            // 2. Зигзаг-раш против лучников
-            if ((sp.isUsingItem() || prof.prefersRanged()) && dist > 4.5 && dist < 24.0) {
-                flankSide = -flankSide;
-                Vec3 toPlayer = sp.position().subtract(mob.position()).normalize();
-                Vec3 side = new Vec3(-toPlayer.z, 0, toPlayer.x).scale(flankSide * 3.0);
-                Vec3 zig = mob.position().add(toPlayer.scale(5.0)).add(side);
-                mob.getNavigation().moveTo(zig.x, zig.y, zig.z, 1.35);
+            // 2. Побег раненой Немезиды, если смогла оторваться
+            float hpRatio = mob.getHealth() / mob.getMaxHealth();
+            if (NemesisManager.isNemesis(mob) && hpRatio < 0.30f && dist > 20.0 && mob.level() instanceof ServerLevel sl) {
+                NemesisManager.archiveForReturn(mob, sl, sp.getStringUUID(), 1);
+                sp.sendSystemMessage(Component.literal("§4☠ [Немезида] §c" + mob.getPersistentData().getString(NemesisManager.TAG_BASE_NAME) + " §fскрылся в тенях, запомнив ваш стиль боя!"));
+                mob.discard();
                 return;
             }
 
-            // 3. Обход с фланга / за спину (если игрок со щитом или рядом есть союзники)
-            if (dist > 3.2 && dist < 14.0 && (sp.isBlocking() || mob.getId() % 3 != 0)) {
-                Vec3 sideVec = new Vec3(-playerLook.z, 0, playerLook.x).scale(flankSide * 3.5);
-                Vec3 backOffset = sp.isBlocking() ? playerLook.scale(-2.5) : Vec3.ZERO;
-                Vec3 flankPos = sp.position().add(sideVec).add(backOffset);
-                mob.getNavigation().moveTo(flankPos.x, flankPos.y, flankPos.z, 1.2);
+            if (tacticalCooldown > 0) return;
+            tacticalCooldown = 14; // Пересчет раз в 0.7 сек — без нагрузки и дерганий
+
+            // Оповещаем ближайших союзников в бою
+            if (mob.tickCount % 60 == 0) {
+                alertSquad(mob, sp);
+            }
+
+            PlayerCombatProfile.Stats prof = PlayerCombatProfile.get(sp.getUUID());
+            boolean ranged = isRangedMob(mob);
+
+            // 3. Поведение стрелков: кайт (разрыв дистанции), если игрок подошел близко
+            if (ranged) {
+                if (dist < 6.5) {
+                    Vec3 away = DefaultRandomPos.getPosAway(mob, 12, 4, sp.position());
+                    if (away != null) {
+                        mob.getNavigation().moveTo(away.x, away.y, away.z, 1.3);
+                    }
+                }
+                return;
+            }
+
+            // 4. Тактическое отступление раненого ближника к союзникам (только если есть куда бежать)
+            if (hpRatio < 0.28f && prof.prefersMelee() && !(mob instanceof Creeper)) {
+                List<Monster> allies = mob.level().getEntitiesOfClass(Monster.class, mob.getBoundingBox().inflate(20.0),
+                        m -> m != mob && m.getHealth() / m.getMaxHealth() > 0.65f);
+                if (!allies.isEmpty()) {
+                    Vec3 allyPos = allies.get(0).position();
+                    mob.getNavigation().moveTo(allyPos.x, allyPos.y, allyPos.z, 1.3);
+                    return;
+                }
+                Vec3 safeAway = DefaultRandomPos.getPosAway(mob, 12, 4, sp.position());
+                if (safeAway != null && dist < 10.0) {
+                    mob.getNavigation().moveTo(safeAway.x, safeAway.y, safeAway.z, 1.25);
+                    return;
+                }
+            }
+
+            // 5. Рывок-прыжок (Lunge) на средней дистанции, чтобы не давать игроку кайтить
+            if (lungeCooldown <= 0 && mob.onGround() && dist >= 4.0 && dist <= 7.5 && !(mob instanceof Creeper)) {
+                Vec3 dir = sp.position().subtract(mob.position()).normalize();
+                double power = NemesisManager.isNemesis(mob) ? 0.62 : 0.48;
+                mob.setDeltaMovement(dir.x * power, 0.32, dir.z * power);
+                lungeCooldown = NemesisManager.isNemesis(mob) ? 55 : 85;
+                return;
+            }
+
+            // 6. Зигзаг-раш против лучников или обход с фланга (только на дистанции > 3.8, чтобы не мешать удару!)
+            if (dist > 3.8 && dist < 18.0) {
+                if (sp.isUsingItem() || prof.prefersRanged()) {
+                    flankSide = -flankSide;
+                    Vec3 toPlayer = sp.position().subtract(mob.position()).normalize();
+                    Vec3 side = new Vec3(-toPlayer.z, 0, toPlayer.x).scale(flankSide * 2.5);
+                    Vec3 zig = sp.position().add(side);
+                    mob.getNavigation().moveTo(zig.x, zig.y, zig.z, 1.35);
+                } else if (sp.isBlocking() || mob.getId() % 3 != 0) {
+                    Vec3 sideVec = new Vec3(-playerLook.z, 0, playerLook.x).scale(flankSide * 3.0);
+                    Vec3 targetPos = sp.position().add(sideVec);
+                    mob.getNavigation().moveTo(targetPos.x, targetPos.y, targetPos.z, 1.22);
+                }
             }
         }
 
