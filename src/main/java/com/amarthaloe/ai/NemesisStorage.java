@@ -57,10 +57,9 @@ public class NemesisStorage extends SavedData {
     }
 
     public NemesisRecord popReadyAmbush(String playerUuid, long currentGameTime) {
-        for (Iterator> it = lurkingNemeses.entrySet().iterator(); it.hasNext(); ) {
-            NemesisRecord rec = it.next().getValue();
+        for (NemesisRecord rec : lurkingNemeses.values()) {
             if (rec.targetPlayerUuid.equals(playerUuid) && currentGameTime >= rec.nextAmbushTick) {
-                it.remove();
+                lurkingNemeses.remove(rec.id);
                 this.setDirty();
                 return rec;
             }
