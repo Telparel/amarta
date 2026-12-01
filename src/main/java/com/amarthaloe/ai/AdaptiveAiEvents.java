@@ -50,9 +50,7 @@ public class AdaptiveAiEvents {
     private static final String TAG_PANIC_UNTIL = "amarthaloe_panic_until";
     private static final String TAG_BUILT_CAMP = "amarthaloe_built_camp";
 
-    // Недавно поставленные игроками блоки (живут 15 сек = 300 тиков) — только их мобы могут ломать
     private static final Map<ResourceKey<Level>, Map<BlockPos, Long>> RECENT_BLOCKS = new ConcurrentHashMap<>();
-    // Временная паутина пауков (удаляется сама через 5 сек = 100 тиков)
     private static final Map<ResourceKey<Level>, Map<BlockPos, Long>> TEMP_WEBS = new ConcurrentHashMap<>();
 
     private static int tickCounter = 0;
@@ -75,7 +73,6 @@ public class AdaptiveAiEvents {
                 || b == Blocks.LANTERN || b == Blocks.SOUL_LANTERN;
     }
 
-    // Запоминаем блоки, поставленные игроками (на 15 секунд)
     @SubscribeEvent
     public static void onBlockPlace(BlockEvent.EntityPlaceEvent event) {
         if (event.getLevel().isClientSide() || !(event.getEntity() instanceof Player)) return;
@@ -85,23 +82,15 @@ public class AdaptiveAiEvents {
         }
     }
 
+    // Без баффа ХП и урона: только скорость и дальность обзора для работы отрядов
     private static void applyBaselineBuff(Monster mob) {
         CompoundTag data = mob.getPersistentData();
         if (data.getBoolean(TAG_BUFFED) || NemesisManager.isNemesis(mob)) return;
         data.putBoolean(TAG_BUFFED, true);
 
-        if (mob.getAttribute(Attributes.MAX_HEALTH) != null) {
-            double hp = mob.getAttribute(Attributes.MAX_HEALTH).getBaseValue() * 1.40;
-            mob.getAttribute(Attributes.MAX_HEALTH).setBaseValue(hp);
-            mob.setHealth((float) hp);
-        }
-        if (mob.getAttribute(Attributes.ATTACK_DAMAGE) != null) {
-            double dmg = mob.getAttribute(Attributes.ATTACK_DAMAGE).getBaseValue() * 1.35;
-            mob.getAttribute(Attributes.ATTACK_DAMAGE).setBaseValue(dmg);
-        }
         if (mob.getAttribute(Attributes.MOVEMENT_SPEED) != null) {
-            double spd = mob.getAttribute(Attributes.MOVEMENT_SPEED).getBaseValue() * 1.15;
-            mob.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(Math.min(0.37, spd));
+            double spd = mob.getAttribute(Attributes.MOVEMENT_SPEED).getBaseValue() * 1.12;
+            mob.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(Math.min(0.36, spd));
         }
         if (mob.getAttribute(Attributes.FOLLOW_RANGE) != null) {
             mob.getAttribute(Attributes.FOLLOW_RANGE).setBaseValue(40.0);
@@ -126,7 +115,7 @@ public class AdaptiveAiEvents {
             return;
         }
 
-        // 2. Усиление и инъекция ИИ
+        // 2. Инъекция ИИ
         if (isEligibleVanillaMob(event.getEntity())) {
             Monster mob = (Monster) event.getEntity();
             applyBaselineBuff(mob);
@@ -138,11 +127,9 @@ public class AdaptiveAiEvents {
     public static void onIncomingDamage(LivingIncomingDamageEvent event) {
         if (event.getEntity().level().isClientSide()) return;
 
-        // Игрок получает удар от моба
         if (event.getEntity() instanceof ServerPlayer sp && event.getSource().getEntity() instanceof Monster attacker && isEligibleVanillaMob(attacker)) {
             boolean isProj = event.getSource().is(DamageTypeTags.IS_PROJECTILE);
 
-            // Пробитие щита
             if (sp.isBlocking()) {
                 PlayerCombatProfile.recordShieldBlock(sp.getUUID());
                 if (!isProj) {
@@ -156,7 +143,6 @@ public class AdaptiveAiEvents {
                 return;
             }
 
-            // Сигнатурный приём Зомби: «Захват» (короткое сильное замедление)
             if (!isProj && attacker instanceof Zombie && sp.level().random.nextFloat() < 0.30f) {
                 sp.addEffect(new MobEffectInstance(MobEffects.MOVEMENT_SLOWDOWN, 30, 2));
                 sp.level().playSound(null, sp.blockPosition(), SoundEvents.ZOMBIE_ATTACK_WOODEN_DOOR, SoundSource.HOSTILE, 0.6f, 0.7f);
@@ -164,7 +150,6 @@ public class AdaptiveAiEvents {
             return;
         }
 
-        // Игрок наносит урон мобу
         if (event.getEntity() instanceof Monster mob && isEligibleVanillaMob(mob)
                 && event.getSource().getEntity() instanceof ServerPlayer attacker) {
 
@@ -194,7 +179,6 @@ public class AdaptiveAiEvents {
     public static void onLivingDeath(LivingDeathEvent event) {
         if (event.getEntity().level().isClientSide()) return;
 
-        // 1. Моб убил игрока -> Немезида
         if (event.getEntity() instanceof ServerPlayer victim && event.getSource().getEntity() instanceof Monster killer) {
             if (isEligibleVanillaMob(killer)) {
                 NemesisManager.promoteOrLevelUp(killer, victim, "одолел вас");
@@ -202,11 +186,10 @@ public class AdaptiveAiEvents {
             return;
         }
 
-        // 2. Убит Вожак или Немезида -> падение морали у отряда рядом!
         if (event.getEntity() instanceof Monster deadMob && isEligibleVanillaMob(deadMob)) {
             boolean wasLeader = deadMob.getPersistentData().getBoolean(TAG_LEADER) || NemesisManager.isNemesis(deadMob);
             if (wasLeader && deadMob.level() instanceof ServerLevel sl) {
-                long panicUntil = sl.getGameTime() + 120L; // 6 секунд паники
+                long panicUntil = sl.getGameTime() + 120L;
                 List<Monster> allies = sl.getEntitiesOfClass(Monster.class, deadMob.getBoundingBox().inflate(20.0),
                         m -> m != deadMob && isEligibleVanillaMob(m) && !NemesisManager.isNemesis(m));
                 for (Monster ally : allies) {
@@ -215,7 +198,6 @@ public class AdaptiveAiEvents {
                 }
             }
 
-            // Немезида имеет 25% шанс «обмануть смерть»
             if (NemesisManager.isNemesis(deadMob) && event.getSource().getEntity() instanceof ServerPlayer killer
                     && deadMob.level() instanceof ServerLevel sl) {
                 String name = deadMob.getPersistentData().getString(NemesisManager.TAG_BASE_NAME);
@@ -234,7 +216,6 @@ public class AdaptiveAiEvents {
     public static void onServerTick(ServerTickEvent.Post event) {
         tickCounter++;
 
-        // 1. Очистка временной паутины и истекших 15-секундных блоков (раз в секунду)
         if (tickCounter % 20 == 0) {
             for (ServerLevel sl : event.getServer().getAllLevels()) {
                 long now = sl.getGameTime();
@@ -256,12 +237,10 @@ public class AdaptiveAiEvents {
             }
         }
 
-        // 2. Осада баз игроков (рвы, баррикады, лагерь) — раз в 10 секунд
         if (tickCounter % 200 == 0) {
             processSiegeBehavior(event.getServer());
         }
 
-        // 3. Проверка засад Немезиды — раз в 20 секунд
         if (tickCounter % 400 == 0) {
             NemesisStorage storage = NemesisStorage.get(event.getServer());
             for (ServerPlayer sp : event.getServer().getPlayerList().getPlayers()) {
@@ -276,7 +255,6 @@ public class AdaptiveAiEvents {
         }
     }
 
-    // Осада: мобы находят дома игроков (точки возрождения), роют рвы, ставят баррикады и строят лагерь
     private static void processSiegeBehavior(net.minecraft.server.MinecraftServer server) {
         for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
             if (sp.isCreative() || sp.isSpectator()) continue;
@@ -285,7 +263,6 @@ public class AdaptiveAiEvents {
             ServerLevel sl = sp.serverLevel();
             if (!sl.dimension().equals(sp.getRespawnDimension())) continue;
 
-            // Ищем мобов в периметре 18..45 блоков от дома игрока
             AABB area = new AABB(home).inflate(45.0);
             List<Monster> nearby = sl.getEntitiesOfClass(Monster.class, area, m -> {
                 if (!isEligibleVanillaMob(m)) return false;
@@ -295,7 +272,6 @@ public class AdaptiveAiEvents {
 
             if (nearby.size() < 3) continue;
 
-            // Находим или назначаем Вожака осады
             Monster leader = null;
             for (Monster m : nearby) {
                 if (NemesisManager.isNemesis(m) || m.getPersistentData().getBoolean(TAG_LEADER)) {
@@ -310,13 +286,11 @@ public class AdaptiveAiEvents {
                 leader.setCustomNameVisible(true);
             }
 
-            // Если собралось 4+ мобов и лагерь еще не построен — строим вражеский аванпост!
             if (nearby.size() >= 4 && !leader.getPersistentData().getBoolean(TAG_BUILT_CAMP)) {
                 leader.getPersistentData().putBoolean(TAG_BUILT_CAMP, true);
                 buildMonsterCamp(sl, leader.blockPosition(), home);
                 sp.sendSystemMessage(Component.literal("§c⚑ [Осада] §7Монстры под предводительством вожака разбили лагерь неподалёку от вашего дома!"));
             } else {
-                // Иначе роем небольшой ров или ставим баррикаду-укрытие
                 digTrenchOrBarricade(sl, leader.blockPosition(), home);
             }
         }
@@ -326,7 +300,6 @@ public class AdaptiveAiEvents {
         int y = sl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, center.getX(), center.getZ());
         BlockPos ground = new BlockPos(center.getX(), y - 1, center.getZ());
         if (sl.random.nextBoolean()) {
-            // Ров (только земля/трава/песок, чтобы не портить постройки)
             Block b = sl.getBlockState(ground).getBlock();
             if (b == Blocks.GRASS_BLOCK || b == Blocks.DIRT || b == Blocks.SAND) {
                 sl.destroyBlock(ground, false);
@@ -334,7 +307,6 @@ public class AdaptiveAiEvents {
                 if (sl.getBlockState(below).is(Blocks.DIRT)) sl.destroyBlock(below, false);
             }
         } else {
-            // Баррикада из булыжника (2 блока в ширину)
             BlockPos place = ground.above();
             if (sl.getBlockState(place).isAir()) {
                 sl.setBlockAndUpdate(place, Blocks.COBBLESTONE.defaultBlockState());
@@ -347,7 +319,6 @@ public class AdaptiveAiEvents {
         int y = sl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, center.getX(), center.getZ());
         BlockPos base = new BlockPos(center.getX(), y, center.getZ());
 
-        // Костёр в центре и 4 столба-укрепления вокруг
         if (sl.getBlockState(base).isAir()) {
             sl.setBlockAndUpdate(base, Blocks.CAMPFIRE.defaultBlockState());
         }
@@ -364,7 +335,6 @@ public class AdaptiveAiEvents {
         sl.playSound(null, base, SoundEvents.RAID_HORN.value(), SoundSource.HOSTILE, 1.2f, 0.85f);
     }
 
-    // Оповещение отряда в радиусе 50 блоков (с видимым и слышимым сигналом)
     private static void alertSquad(Monster source, ServerPlayer target, boolean withHorn) {
         AABB box = source.getBoundingBox().inflate(50.0);
         List<Monster> allies = source.level().getEntitiesOfClass(Monster.class, box, m -> m != source && isEligibleVanillaMob(m));
@@ -381,7 +351,6 @@ public class AdaptiveAiEvents {
         }
     }
 
-    // Единая адаптивная цель боя
     private static class AdaptiveCombatGoal extends Goal {
         private final Monster mob;
         private int flankSide;
@@ -413,7 +382,6 @@ public class AdaptiveAiEvents {
 
             double dist = mob.distanceTo(sp);
 
-            // 0. Паника после гибели Вожака
             if (sl.getGameTime() < mob.getPersistentData().getLong(TAG_PANIC_UNTIL)) {
                 if (tacticalCooldown <= 0) {
                     tacticalCooldown = 10;
@@ -423,20 +391,17 @@ public class AdaptiveAiEvents {
                 return;
             }
 
-            // 1. Первичная тревога на 50 блоков
             if (!hasAlerted) {
                 hasAlerted = true;
                 alertSquad(mob, sp, true);
             }
 
-            // 2. Крипер-сапёр: при шипении прыгает на игрока, а не замирает
             if (mob instanceof Creeper creeper && creeper.getSwellDir() > 0 && dist < 5.0 && mob.onGround()) {
                 Vec3 dir = sp.position().subtract(mob.position()).normalize();
                 mob.setDeltaMovement(dir.x * 0.45, 0.25, dir.z * 0.45);
                 return;
             }
 
-            // 3. Реакция на прицеливание из лука (боковой додж) и наказание за отхил (рывок)
             if (sp.isUsingItem()) {
                 UseAnim anim = sp.getUseItem().getUseAnimation();
                 Vec3 playerLook = sp.getLookAngle().normalize();
@@ -461,12 +426,10 @@ public class AdaptiveAiEvents {
                 }
             }
 
-            // 4. Скрытность за спиной игрока
             Vec3 playerLook = sp.getLookAngle().normalize();
             Vec3 toMob = mob.position().subtract(sp.position()).normalize();
             mob.setSilent(playerLook.dot(toMob) < -0.15 && dist > 3.2);
 
-            // 5. Побег раненой Немезиды
             float hpRatio = mob.getHealth() / mob.getMaxHealth();
             if (NemesisManager.isNemesis(mob) && hpRatio < 0.30f && dist > 20.0) {
                 NemesisManager.archiveForReturn(mob, sl, sp.getStringUUID(), 1);
@@ -478,7 +441,6 @@ public class AdaptiveAiEvents {
             if (tacticalCooldown > 0) return;
             tacticalCooldown = 14;
 
-            // 6. Аура Вожака: ускоряет союзников рядом
             if (mob.getPersistentData().getBoolean(TAG_LEADER) || NemesisManager.isNemesis(mob)) {
                 sl.sendParticles(ParticleTypes.FLAME, mob.getX(), mob.getY() + 2.1, mob.getZ(), 2, 0.2, 0.1, 0.2, 0.01);
                 List<Monster> squad = sl.getEntitiesOfClass(Monster.class, mob.getBoundingBox().inflate(12.0), m -> m != mob && isEligibleVanillaMob(m));
@@ -487,10 +449,8 @@ public class AdaptiveAiEvents {
                 }
             }
 
-            // 7. Гашение любых факелов и пролом СВЕЖИХ (<= 15 сек) блоков рядом
             interactWithEnvironment(sl, mob);
 
-            // 8. Паук: плевок временной паутиной
             if (mob instanceof Spider && specialCooldown <= 0 && dist >= 3.5 && dist <= 9.0) {
                 BlockPos feet = sp.blockPosition();
                 if (sl.getBlockState(feet).isAir()) {
@@ -501,7 +461,6 @@ public class AdaptiveAiEvents {
                 }
             }
 
-            // 9. Стрелки: отскок назад вблизи
             if (isRangedMob(mob)) {
                 if (dist < 6.0) {
                     if (specialCooldown <= 0 && mob.onGround()) {
@@ -516,7 +475,6 @@ public class AdaptiveAiEvents {
                 return;
             }
 
-            // 10. Рывок ближников и фланговый обход
             if (lungeCooldown <= 0 && mob.onGround() && dist >= 4.0 && dist <= 7.5 && !(mob instanceof Creeper)) {
                 Vec3 dir = sp.position().subtract(mob.position()).normalize();
                 double power = NemesisManager.isNemesis(mob) ? 0.62 : 0.50;
@@ -544,13 +502,11 @@ public class AdaptiveAiEvents {
                         BlockState st = sl.getBlockState(pos);
                         if (st.isAir()) continue;
 
-                        // Факелы и фонари тушим любые
                         if (isTorchBlock(st.getBlock())) {
                             sl.destroyBlock(pos, true);
                             return;
                         }
 
-                        // Остальные блоки ломаем ТОЛЬКО если игрок поставил их в последние 15 секунд
                         if (recent != null && recent.getOrDefault(pos, 0L) > now && st.getDestroySpeed(sl, pos) >= 0) {
                             sl.destroyBlock(pos, true);
                             recent.remove(pos);
