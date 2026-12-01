@@ -31,7 +31,7 @@ public class NemesisManager {
     public static final String TAG_BASE_NAME = "amarthaloe_nemesis_name";
 
     private static final String[] NAMES = {
-        "Азраг", "Варлок", "Кровозуб", "Морг", "Грим", "Скар", "Драк", "Зул", "Тарг", "Рагнар", "Раталос", "Цицеро", "Ублюдок"
+        "Азраг", "Варлок", "Кровозуб", "Морг", "Грим", "Скар", "Драк", "Зул", "Тарг", "Рагнар"
     };
 
     private static boolean gearScanned = false;
@@ -76,7 +76,6 @@ public class NemesisManager {
         return new LinkedHashSet<>(Arrays.asList(raw.split(",")));
     }
 
-    // Прогрессирующий титул в зависимости от уровня Немезиды
     public static String getProgressiveTitle(int level) {
         if (level >= 15) return "§4§lБессмертный Абсолют";
         if (level >= 10) return "§4§lТиран Ночи";
@@ -129,9 +128,9 @@ public class NemesisManager {
         ));
     }
 
-    // Неограниченная прогрессия уровня и характеристик
+    // Неограниченная прогрессия уровня со сниженным приростом ХП
     public static void applyScalingStats(Monster mob, int level, String baseName) {
-        double targetHp = Math.min(1024.0, 26.0 + (level - 1) * 14.0);
+        double targetHp = Math.min(1024.0, 24.0 + (level - 1) * 8.0);
         if (mob.getAttribute(Attributes.MAX_HEALTH) != null) {
             mob.getAttribute(Attributes.MAX_HEALTH).setBaseValue(targetHp);
         }
@@ -227,7 +226,6 @@ public class NemesisManager {
         return tag;
     }
 
-    // Спавн вернувшейся Немезиды с нарастающим личным отрядом
     public static void spawnReturningNemesis(ServerPlayer target, NemesisStorage.NemesisRecord rec) {
         ServerLevel level = target.serverLevel();
         EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.get(ResourceLocation.parse(rec.entityTypeId));
@@ -260,7 +258,6 @@ public class NemesisManager {
         mob.setTarget(target);
         level.addFreshEntity(mob);
 
-        // Личный отряд растет с уровнем Немезиды (от 2 до 8 бойцов)
         int squadSize = Math.min(8, 1 + rec.level);
         for (int i = 0; i < squadSize; i++) {
             double a = (Math.PI * 2 / squadSize) * i;
