@@ -1,6 +1,5 @@
 package com.amarthaloe.ai;
 
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -31,11 +30,8 @@ public class NemesisManager {
     public static final String TAG_TRAITS = "amarthaloe_nemesis_traits";
     public static final String TAG_BASE_NAME = "amarthaloe_nemesis_name";
 
-    private static final String[] PREFIXES = {
-        "Мрачный", "Железный", "Кровавый", "Неубиваемый", "Хитрый", "Тёмный", "Беспощадный", "Пепельный", "Лютый"
-    };
-    private static final String[] TITLES = {
-        "Охотник", "Жнец", "Каратель", "Ловчий", "Палач", "Следопыт", "Воевода", "Мститель", "Костолом"
+    private static final String[] NAMES = {
+        "Азраг", "Варлок", "Кровозуб", "Морг", "Грим", "Скар", "Драк", "Зул", "Тарг", "Рагнар", "Раталос", "Цицеро", "Ублюдок"
     };
 
     private static boolean gearScanned = false;
@@ -46,7 +42,6 @@ public class NemesisManager {
     private static final List<ArmorItem> LEGGINGS = new ArrayList<>();
     private static final List<ArmorItem> BOOTS = new ArrayList<>();
 
-    // Один раз сканируем все предметы сервера (ванильные + модовые)
     private static void ensureGearScanned() {
         if (gearScanned) return;
         gearScanned = true;
@@ -81,7 +76,16 @@ public class NemesisManager {
         return new LinkedHashSet<>(Arrays.asList(raw.split(",")));
     }
 
-    // Возвышение обычного моба или повышение уровня существующей Немезиды
+    // Прогрессирующий титул в зависимости от уровня Немезиды
+    public static String getProgressiveTitle(int level) {
+        if (level >= 15) return "§4§lБессмертный Абсолют";
+        if (level >= 10) return "§4§lТиран Ночи";
+        if (level >= 7)  return "§c§lПовелитель Теней";
+        if (level >= 5)  return "§cВоевода Крови";
+        if (level >= 3)  return "§6Каратель";
+        return "§eОхотник";
+    }
+
     public static void promoteOrLevelUp(Monster mob, ServerPlayer victim, String reasonText) {
         ensureGearScanned();
         CompoundTag data = mob.getPersistentData();
@@ -91,7 +95,7 @@ public class NemesisManager {
         String baseName;
         if (!data.getBoolean(TAG_IS_NEMESIS)) {
             newLevel = 1;
-            baseName = PREFIXES[rnd.nextInt(PREFIXES.length)] + " " + TITLES[rnd.nextInt(TITLES.length)];
+            baseName = NAMES[rnd.nextInt(NAMES.length)];
             data.putBoolean(TAG_IS_NEMESIS, true);
             data.putString(TAG_ID, UUID.randomUUID().toString().substring(0, 8));
             data.putString(TAG_BASE_NAME, baseName);
@@ -103,7 +107,6 @@ public class NemesisManager {
         data.putInt(TAG_LEVEL, newLevel);
         data.putString(TAG_TARGET, victim.getStringUUID());
 
-        // Адаптация под стиль боя игрока
         Set<String> traits = getTraits(mob);
         traits.add(PlayerCombatProfile.get(victim.getUUID()).getDominantTrait());
         data.putString(TAG_TRAITS, String.join(",", traits));
@@ -112,60 +115,53 @@ public class NemesisManager {
         equipProgressiveGear(mob, newLevel, rnd);
 
         mob.setPersistenceRequired();
-        mob.setCanPickUpLoot(true); // Может подбирать модовое оружие и броню с земли
+        mob.setCanPickUpLoot(true);
         mob.setHealth(mob.getMaxHealth());
 
         if (mob.level() instanceof ServerLevel sl) {
-            sl.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, mob.getX(), mob.getY() + 1.0, mob.getZ(), 25, 0.5, 0.8, 0.5, 0.05);
-            sl.playSound(null, mob.blockPosition(), SoundEvents.WITHER_SPAWN, SoundSource.HOSTILE, 0.8f, 1.3f);
+            sl.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, mob.getX(), mob.getY() + 1.0, mob.getZ(), 30, 0.5, 0.8, 0.5, 0.05);
+            sl.playSound(null, mob.blockPosition(), SoundEvents.WITHER_SPAWN, SoundSource.HOSTILE, 0.85f, 1.25f);
         }
 
+        String title = getProgressiveTitle(newLevel);
         victim.sendSystemMessage(Component.literal(
-                "§4☠ [Немезида] §c" + baseName + " §6[Ур. " + newLevel + "] §f" + reasonText + " и стал сильнее!"
+                "§4☠ [Немезида] " + title + " §c" + baseName + " §6[Ур. " + newLevel + "] §f" + reasonText + " и стал сильнее!"
         ));
     }
 
-    // Около-бесконечное масштабирование характеристик (резкий скачок уже на 1 уровне)
+    // Неограниченная прогрессия уровня и характеристик
     public static void applyScalingStats(Monster mob, int level, String baseName) {
-        double baseHp = mob.getType().equals(EntityType.ZOMBIE) ? 20.0 : mob.getMaxHealth();
-        if (level == 1 && baseHp < 20.0) baseHp = 20.0;
-
-        // Ур.1: сразу +60% ХП, далее +35% за каждый уровень без потолка
-        double targetHp = Math.min(2048.0, 20.0 * (1.6 + (level - 1) * 0.35));
+        double targetHp = Math.min(1024.0, 26.0 + (level - 1) * 14.0);
         if (mob.getAttribute(Attributes.MAX_HEALTH) != null) {
             mob.getAttribute(Attributes.MAX_HEALTH).setBaseValue(targetHp);
         }
 
-        // Урон: Ур.1 сразу +40%, далее +1.5 за уровень
         if (mob.getAttribute(Attributes.ATTACK_DAMAGE) != null) {
-            double dmg = Math.min(120.0, 5.5 + (level - 1) * 1.5);
+            double dmg = 6.5 + (level - 1) * 2.0;
             mob.getAttribute(Attributes.ATTACK_DAMAGE).setBaseValue(dmg);
         }
 
-        // Скорость: плавный рост с мягким капом, чтобы не телепортировался
         if (mob.getAttribute(Attributes.MOVEMENT_SPEED) != null) {
-            double spd = Math.min(0.42, 0.27 + (level - 1) * 0.012);
+            double spd = Math.min(0.44, 0.28 + (level - 1) * 0.012);
             mob.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(spd);
         }
 
-        // Броня и сопротивление отбрасыванию
         if (mob.getAttribute(Attributes.ARMOR) != null) {
-            mob.getAttribute(Attributes.ARMOR).setBaseValue(Math.min(24.0, 4.0 + level * 1.5));
+            mob.getAttribute(Attributes.ARMOR).setBaseValue(Math.min(28.0, 5.0 + level * 1.8));
         }
         if (mob.getAttribute(Attributes.KNOCKBACK_RESISTANCE) != null) {
-            mob.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(Math.min(0.85, 0.25 + level * 0.08));
+            mob.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(Math.min(0.90, 0.25 + level * 0.07));
         }
 
-        mob.setCustomName(Component.literal("§4☠ §c" + baseName + " §6[Ур." + level + "]"));
+        String title = getProgressiveTitle(level);
+        mob.setCustomName(Component.literal("§4☠ " + title + " §c" + baseName + " §6[Ур." + level + "]"));
         mob.setCustomNameVisible(true);
     }
 
-    // Выдача ванильной и модовой экипировки в зависимости от уровня
     private static void equipProgressiveGear(Monster mob, int level, Random rnd) {
         boolean isRanged = (mob instanceof AbstractSkeleton || mob instanceof Pillager);
 
-        // Оружие (приоритет модовым предметам на высоких уровнях)
-        if (mob.getMainHandItem().isEmpty() || rnd.nextFloat() < 0.45f) {
+        if (mob.getMainHandItem().isEmpty() || rnd.nextFloat() < 0.5f) {
             List<Item> pool = isRanged ? RANGED_WEAPONS : MELEE_WEAPONS;
             Item chosen = pickGearItem(pool, level, rnd);
             if (chosen != null) {
@@ -174,17 +170,15 @@ public class NemesisManager {
             }
         }
 
-        // Броня (с 1 уровня минимум 2 элемента, с 3+ — полный комплект)
-        equipArmorSlot(mob, EquipmentSlot.HEAD, HELMETS, level, 0.7f, rnd);
-        equipArmorSlot(mob, EquipmentSlot.CHEST, CHESTPLATES, level, 0.8f, rnd);
-        if (level >= 2) equipArmorSlot(mob, EquipmentSlot.LEGS, LEGGINGS, level, 0.65f, rnd);
-        if (level >= 2) equipArmorSlot(mob, EquipmentSlot.FEET, BOOTS, level, 0.65f, rnd);
+        equipArmorSlot(mob, EquipmentSlot.HEAD, HELMETS, level, 0.75f, rnd);
+        equipArmorSlot(mob, EquipmentSlot.CHEST, CHESTPLATES, level, 0.85f, rnd);
+        if (level >= 2) equipArmorSlot(mob, EquipmentSlot.LEGS, LEGGINGS, level, 0.7f, rnd);
+        if (level >= 2) equipArmorSlot(mob, EquipmentSlot.FEET, BOOTS, level, 0.7f, rnd);
     }
 
     private static <T extends Item> T pickGearItem(List<T> pool, int level, Random rnd) {
         if (pool.isEmpty()) return null;
-        // На уровне 2+ пытаемся с 60% шансом выбрать именно модовый предмет, если он есть
-        if (level >= 2 && rnd.nextFloat() < 0.6f) {
+        if (level >= 2 && rnd.nextFloat() < 0.65f) {
             List<T> modded = pool.stream()
                     .filter(i -> !BuiltInRegistries.ITEM.getKey(i).getNamespace().equals("minecraft"))
                     .toList();
@@ -197,7 +191,7 @@ public class NemesisManager {
 
     private static void equipArmorSlot(Monster mob, EquipmentSlot slot, List<ArmorItem> pool, int level, float chance, Random rnd) {
         if (pool.isEmpty()) return;
-        if (!mob.getItemBySlot(slot).isEmpty() && rnd.nextFloat() > 0.3f) return;
+        if (!mob.getItemBySlot(slot).isEmpty() && rnd.nextFloat() > 0.35f) return;
         if (rnd.nextFloat() < chance + (level * 0.05f)) {
             ArmorItem item = pickGearItem(pool, level, rnd);
             if (item != null) {
@@ -207,7 +201,6 @@ public class NemesisManager {
         }
     }
 
-    // Сохранение сбежавшей или «обманувшей смерть» Немезиды для будущей засады
     public static void archiveForReturn(Monster mob, ServerLevel level, String targetUuid, int levelBonus) {
         NemesisStorage.NemesisRecord rec = new NemesisStorage.NemesisRecord();
         CompoundTag data = mob.getPersistentData();
@@ -218,8 +211,7 @@ public class NemesisManager {
         rec.level = Math.max(1, data.getInt(TAG_LEVEL) + levelBonus);
         rec.traits.addAll(getTraits(mob));
         rec.gearTag = saveGear(mob, level.registryAccess());
-        // Вернется через 10-20 минут игрового времени
-        rec.nextAmbushTick = level.getGameTime() + 12000 + level.random.nextInt(12000);
+        rec.nextAmbushTick = level.getGameTime() + 10000 + level.random.nextInt(10000);
 
         NemesisStorage.get(level.getServer()).saveLurking(rec);
     }
@@ -235,15 +227,15 @@ public class NemesisManager {
         return tag;
     }
 
-    // Спавн вернувшейся Немезиды с отрядом миньонов неподалёку от жертвы
+    // Спавн вернувшейся Немезиды с нарастающим личным отрядом
     public static void spawnReturningNemesis(ServerPlayer target, NemesisStorage.NemesisRecord rec) {
         ServerLevel level = target.serverLevel();
         EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.get(ResourceLocation.parse(rec.entityTypeId));
         if (!(type.create(level) instanceof Monster mob)) return;
 
         double angle = level.random.nextDouble() * Math.PI * 2;
-        int sx = (int) (target.getX() + Math.cos(angle) * 20);
-        int sz = (int) (target.getZ() + Math.sin(angle) * 20);
+        int sx = (int) (target.getX() + Math.cos(angle) * 22);
+        int sz = (int) (target.getZ() + Math.sin(angle) * 22);
         int sy = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, sx, sz);
 
         mob.moveTo(sx + 0.5, sy, sz + 0.5, level.random.nextFloat() * 360f, 0f);
@@ -268,17 +260,23 @@ public class NemesisManager {
         mob.setTarget(target);
         level.addFreshEntity(mob);
 
-        // 2 подчинённых моба в отряд
-        for (int i = 0; i < 2; i++) {
+        // Личный отряд растет с уровнем Немезиды (от 2 до 8 бойцов)
+        int squadSize = Math.min(8, 1 + rec.level);
+        for (int i = 0; i < squadSize; i++) {
+            double a = (Math.PI * 2 / squadSize) * i;
             if (type.create(level) instanceof Monster minion) {
-                minion.moveTo(sx + (i == 0 ? 2 : -2), sy, sz + 1.5, 0, 0);
+                int mx = (int) (sx + Math.cos(a) * 3.0);
+                int mz = (int) (sz + Math.sin(a) * 3.0);
+                int my = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, mx, mz);
+                minion.moveTo(mx + 0.5, my, mz + 0.5, 0, 0);
                 minion.setTarget(target);
                 level.addFreshEntity(minion);
             }
         }
 
+        String title = getProgressiveTitle(rec.level);
         target.sendSystemMessage(Component.literal(
-                "§4☠ [Немезида] §c" + rec.name + " §6[Ур. " + rec.level + "] §fвернулся из тени, чтобы свести с вами счёты!"
+                "§4☠ [Немезида] " + title + " §c" + rec.name + " §6[Ур. " + rec.level + "] §fвернулся с отрядом (" + squadSize + " бойцов)!"
         ));
         target.playNotifySound(SoundEvents.WARDEN_NEARBY_CLOSER, SoundSource.HOSTILE, 0.9f, 0.7f);
     }
