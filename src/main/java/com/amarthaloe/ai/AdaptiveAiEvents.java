@@ -27,6 +27,7 @@ import net.minecraft.world.item.UseAnim;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.SpawnerBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
@@ -48,7 +49,10 @@ public class AdaptiveAiEvents {
     private static final String TAG_BUFFED = "amarthaloe_ai_buffed";
     private static final String TAG_LEADER = "amarthaloe_leader";
     private static final String TAG_PANIC_UNTIL = "amarthaloe_panic_until";
-    private static final String TAG_BUILT_CAMP = "amarthaloe_built_camp";
+    private static final String TAG_CAMP_STAGE = "amarthaloe_camp_stage";
+    private static final String TAG_CAMP_X = "amarthaloe_camp_x";
+    private static final String TAG_CAMP_Y = "amarthaloe_camp_y";
+    private static final String TAG_CAMP_Z = "amarthaloe_camp_z";
 
     private static final Map<ResourceKey<Level>, Map<BlockPos, Long>> RECENT_BLOCKS = new ConcurrentHashMap<>();
     private static final Map<ResourceKey<Level>, Map<BlockPos, Long>> TEMP_WEBS = new ConcurrentHashMap<>();
@@ -82,7 +86,6 @@ public class AdaptiveAiEvents {
         }
     }
 
-    // Без баффа ХП и урона: только скорость и дальность обзора для работы отрядов
     private static void applyBaselineBuff(Monster mob) {
         CompoundTag data = mob.getPersistentData();
         if (data.getBoolean(TAG_BUFFED) || NemesisManager.isNemesis(mob)) return;
@@ -101,7 +104,6 @@ public class AdaptiveAiEvents {
     public static void onEntityJoin(EntityJoinLevelEvent event) {
         if (event.getLevel().isClientSide()) return;
 
-        // 1. Стрельба на упреждение
         if (event.getEntity() instanceof AbstractArrow arrow && arrow.getOwner() instanceof Monster shooter) {
             if (isEligibleVanillaMob(shooter) && shooter.getTarget() instanceof ServerPlayer target) {
                 Vec3 targetVel = target.getDeltaMovement();
@@ -115,7 +117,6 @@ public class AdaptiveAiEvents {
             return;
         }
 
-        // 2. Инъекция ИИ
         if (isEligibleVanillaMob(event.getEntity())) {
             Monster mob = (Monster) event.getEntity();
             applyBaselineBuff(mob);
@@ -255,6 +256,7 @@ public class AdaptiveAiEvents {
         }
     }
 
+    // Скрытое строительство и поэтапное расширение базы монстров (без уведомлений игроку)
     private static void processSiegeBehavior(net.minecraft.server.MinecraftServer server) {
         for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
             if (sp.isCreative() || sp.isSpectator()) continue;
@@ -286,17 +288,31 @@ public class AdaptiveAiEvents {
                 leader.setCustomNameVisible(true);
             }
 
-            if (nearby.size() >= 4 && !leader.getPersistentData().getBoolean(TAG_BUILT_CAMP)) {
-                leader.getPersistentData().putBoolean(TAG_BUILT_CAMP, true);
-                buildMonsterCamp(sl, leader.blockPosition(), home);
-                sp.sendSystemMessage(Component.literal("§c⚑ [Осада] §7Монстры под предводительством вожака разбили лагерь неподалёку от вашего дома!"));
+            CompoundTag data = leader.getPersistentData();
+            int stage = data.getInt(TAG_CAMP_STAGE);
+
+            if (stage == 0 && nearby.size() >= 4) {
+                // Стадия 1: основание лагеря
+                int y = sl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, leader.blockPosition().getX(), leader.blockPosition().getZ());
+                BlockPos base = new BlockPos(leader.blockPosition().getX(), y, leader.blockPosition().getZ());
+                data.putInt(TAG_CAMP_X, base.getX());
+                data.putInt(TAG_CAMP_Y, base.getY());
+                data.putInt(TAG_CAMP_Z, base.getZ());
+                data.putInt(TAG_CAMP_STAGE, 1);
+                upgradeMonsterCamp(sl, base, 1);
+            } else if (stage >= 1 && stage < 4 && sl.random.nextFloat() < 0.35f) {
+                // Постепенный рост базы: Стадия 2 (стены) -> Стадия 3 (форпост) -> Стадия 4 (спавнер)
+                BlockPos base = new BlockPos(data.getInt(TAG_CAMP_X), data.getInt(TAG_CAMP_Y), data.getInt(TAG_CAMP_Z));
+                int nextStage = stage + 1;
+                data.putInt(TAG_CAMP_STAGE, nextStage);
+                upgradeMonsterCamp(sl, base, nextStage);
             } else {
-                digTrenchOrBarricade(sl, leader.blockPosition(), home);
+                digTrenchOrBarricade(sl, leader.blockPosition());
             }
         }
     }
 
-    private static void digTrenchOrBarricade(ServerLevel sl, BlockPos center, BlockPos home) {
+    private static void digTrenchOrBarricade(ServerLevel sl, BlockPos center) {
         int y = sl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, center.getX(), center.getZ());
         BlockPos ground = new BlockPos(center.getX(), y - 1, center.getZ());
         if (sl.random.nextBoolean()) {
@@ -310,29 +326,70 @@ public class AdaptiveAiEvents {
             BlockPos place = ground.above();
             if (sl.getBlockState(place).isAir()) {
                 sl.setBlockAndUpdate(place, Blocks.COBBLESTONE.defaultBlockState());
-                sl.playSound(null, place, SoundEvents.STONE_PLACE, SoundSource.HOSTILE, 0.8f, 0.8f);
+                sl.playSound(null, place, SoundEvents.STONE_PLACE, SoundSource.HOSTILE, 0.7f, 0.8f);
             }
         }
     }
 
-    private static void buildMonsterCamp(ServerLevel sl, BlockPos center, BlockPos home) {
-        int y = sl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, center.getX(), center.getZ());
-        BlockPos base = new BlockPos(center.getX(), y, center.getZ());
-
-        if (sl.getBlockState(base).isAir()) {
-            sl.setBlockAndUpdate(base, Blocks.CAMPFIRE.defaultBlockState());
-        }
-        int[][] offsets = {{2, 2}, {2, -2}, {-2, 2}, {-2, -2}};
-        for (int[] off : offsets) {
-            BlockPos p = base.offset(off[0], 0, off[1]);
-            if (sl.getBlockState(p).isAir()) {
-                sl.setBlockAndUpdate(p, Blocks.COBBLESTONE.defaultBlockState());
-                if (sl.getBlockState(p.above()).isAir()) {
-                    sl.setBlockAndUpdate(p.above(), Blocks.OAK_FENCE.defaultBlockState());
+    private static void upgradeMonsterCamp(ServerLevel sl, BlockPos base, int stage) {
+        if (stage == 1) {
+            if (sl.getBlockState(base).isAir()) {
+                sl.setBlockAndUpdate(base, Blocks.CAMPFIRE.defaultBlockState());
+            }
+            int[][] corners = {{2, 2}, {2, -2}, {-2, 2}, {-2, -2}};
+            for (int[] off : corners) {
+                placeIfAir(sl, base.offset(off[0], 0, off[1]), Blocks.COBBLESTONE.defaultBlockState());
+                placeIfAir(sl, base.offset(off[0], 1, off[1]), Blocks.OAK_FENCE.defaultBlockState());
+            }
+        } else if (stage == 2) {
+            // Стены периметра 5x5 с проходами в центре каждой стороны
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    if (Math.abs(dx) != 2 && Math.abs(dz) != 2) continue;
+                    if (dx == 0 || dz == 0) continue; // Проходы
+                    BlockPos p = surfaceAt(sl, base.getX() + dx, base.getZ() + dz);
+                    placeIfAir(sl, p, Blocks.COBBLESTONE.defaultBlockState());
                 }
             }
+        } else if (stage == 3) {
+            // Расширенный укрепленный периметр 7x7 (стены высотой 2 блока + бойницы)
+            for (int dx = -3; dx <= 3; dx++) {
+                for (int dz = -3; dz <= 3; dz++) {
+                    if (Math.abs(dx) != 3 && Math.abs(dz) != 3) continue;
+                    if (Math.abs(dx) <= 1 && Math.abs(dz) == 3) continue;
+                    if (Math.abs(dz) <= 1 && Math.abs(dx) == 3) continue;
+                    BlockPos p = surfaceAt(sl, base.getX() + dx, base.getZ() + dz);
+                    Block wallBlock = sl.random.nextFloat() < 0.3f ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE;
+                    placeIfAir(sl, p, wallBlock.defaultBlockState());
+                    placeIfAir(sl, p.above(), wallBlock.defaultBlockState());
+                    if ((Math.abs(dx) == 3 && Math.abs(dz) == 3)) {
+                        placeIfAir(sl, p.above(2), Blocks.OAK_FENCE.defaultBlockState());
+                    }
+                }
+            }
+        } else if (stage == 4) {
+            // Финальная стадия: появление спавнера монстров в центре базы
+            BlockPos spawnerPos = base.offset(1, 0, 0);
+            if (sl.getBlockState(spawnerPos).isAir() || sl.getBlockState(spawnerPos).is(Blocks.CAMPFIRE)) {
+                sl.setBlockAndUpdate(spawnerPos, Blocks.SPAWNER.defaultBlockState());
+                if (sl.getBlockEntity(spawnerPos) instanceof SpawnerBlockEntity spawner) {
+                    EntityType<?> spawnType = sl.random.nextBoolean() ? EntityType.ZOMBIE : EntityType.SKELETON;
+                    spawner.setEntityId(spawnType, sl.random);
+                }
+                sl.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, spawnerPos.getX() + 0.5, spawnerPos.getY() + 1.0, spawnerPos.getZ() + 0.5, 20, 0.4, 0.4, 0.4, 0.04);
+            }
         }
-        sl.playSound(null, base, SoundEvents.RAID_HORN.value(), SoundSource.HOSTILE, 1.2f, 0.85f);
+    }
+
+    private static BlockPos surfaceAt(ServerLevel sl, int x, int z) {
+        int y = sl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+        return new BlockPos(x, y, z);
+    }
+
+    private static void placeIfAir(ServerLevel sl, BlockPos pos, BlockState state) {
+        if (sl.getBlockState(pos).isAir()) {
+            sl.setBlockAndUpdate(pos, state);
+        }
     }
 
     private static void alertSquad(Monster source, ServerPlayer target, boolean withHorn) {
@@ -451,13 +508,18 @@ public class AdaptiveAiEvents {
 
             interactWithEnvironment(sl, mob);
 
+            // Паук: низкий шанс (20%) плюнуть временной паутиной
             if (mob instanceof Spider && specialCooldown <= 0 && dist >= 3.5 && dist <= 9.0) {
-                BlockPos feet = sp.blockPosition();
-                if (sl.getBlockState(feet).isAir()) {
-                    sl.setBlockAndUpdate(feet, Blocks.COBWEB.defaultBlockState());
-                    TEMP_WEBS.computeIfAbsent(sl.dimension(), k -> new ConcurrentHashMap<>()).put(feet.immutable(), sl.getGameTime() + 100L);
-                    sl.playSound(null, feet, SoundEvents.SPIDER_AMBIENT, SoundSource.HOSTILE, 0.9f, 1.4f);
-                    specialCooldown = 120;
+                if (sl.random.nextFloat() < 0.20f) {
+                    BlockPos feet = sp.blockPosition();
+                    if (sl.getBlockState(feet).isAir()) {
+                        sl.setBlockAndUpdate(feet, Blocks.COBWEB.defaultBlockState());
+                        TEMP_WEBS.computeIfAbsent(sl.dimension(), k -> new ConcurrentHashMap<>()).put(feet.immutable(), sl.getGameTime() + 100L);
+                        sl.playSound(null, feet, SoundEvents.SPIDER_AMBIENT, SoundSource.HOSTILE, 0.9f, 1.4f);
+                    }
+                    specialCooldown = 160;
+                } else {
+                    specialCooldown = 40;
                 }
             }
 
