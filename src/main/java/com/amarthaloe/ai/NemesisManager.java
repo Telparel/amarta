@@ -18,6 +18,7 @@ import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.item.*;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.*;
 
@@ -31,7 +32,9 @@ public class NemesisManager {
     public static final String TAG_BASE_NAME = "amarthaloe_nemesis_name";
 
     private static final String[] NAMES = {
-        "Азраг", "Варлок", "Кровозуб", "Морг", "Грим", "Скар", "Драк", "Зул", "Тарг", "Рагнар"
+        "Азраг", "Варлок", "Кровозуб", "Морг", "Грим", "Скар", "Драк", "Зул", "Тарг", "Рагнар",
+        "Харкон", "Вейн", "Малкор", "Урзок", "Горт", "Келтор", "Некрос", "Зарг", "Фенрир", "Дорак",
+        "Синдар", "Бранд", "Торум", "Казгар", "Вортигерн", "Лотар", "Гаррош", "Мордред", "Артас", "Сайлас"
     };
 
     private static boolean gearScanned = false;
@@ -85,6 +88,29 @@ public class NemesisManager {
         return "§eОхотник";
     }
 
+    // Активное выслеживание цели: Немезида идет по следу своей жертвы даже издалека (до 120 блоков)
+    public static void tickStalking(Monster mob, ServerLevel sl) {
+        if (!isNemesis(mob) || mob.getTarget() != null) return;
+        String targetUuidStr = mob.getPersistentData().getString(TAG_TARGET);
+        if (targetUuidStr.isEmpty()) return;
+
+        try {
+            ServerPlayer victim = sl.getServer().getPlayerList().getPlayer(UUID.fromString(targetUuidStr));
+            if (victim == null || !victim.isAlive() || victim.isCreative() || victim.isSpectator()) return;
+            if (!victim.level().dimension().equals(sl.dimension())) return;
+
+            double dist = mob.distanceTo(victim);
+            if (dist <= 45.0) {
+                mob.setTarget(victim);
+            } else if (dist <= 120.0) {
+                // Идёт по следу к игроку шагами по 16 блоков
+                Vec3 step = victim.position().subtract(mob.position()).normalize().scale(16.0);
+                Vec3 dest = mob.position().add(step);
+                mob.getNavigation().moveTo(dest.x, dest.y, dest.z, 1.2);
+            }
+        } catch (Exception ignored) {}
+    }
+
     public static void promoteOrLevelUp(Monster mob, ServerPlayer victim, String reasonText) {
         ensureGearScanned();
         CompoundTag data = mob.getPersistentData();
@@ -128,7 +154,6 @@ public class NemesisManager {
         ));
     }
 
-    // Неограниченная прогрессия уровня со сниженным приростом ХП
     public static void applyScalingStats(Monster mob, int level, String baseName) {
         double targetHp = Math.min(1024.0, 24.0 + (level - 1) * 8.0);
         if (mob.getAttribute(Attributes.MAX_HEALTH) != null) {
@@ -150,6 +175,9 @@ public class NemesisManager {
         }
         if (mob.getAttribute(Attributes.KNOCKBACK_RESISTANCE) != null) {
             mob.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(Math.min(0.90, 0.25 + level * 0.07));
+        }
+        if (mob.getAttribute(Attributes.FOLLOW_RANGE) != null) {
+            mob.getAttribute(Attributes.FOLLOW_RANGE).setBaseValue(56.0);
         }
 
         String title = getProgressiveTitle(level);
@@ -273,7 +301,7 @@ public class NemesisManager {
 
         String title = getProgressiveTitle(rec.level);
         target.sendSystemMessage(Component.literal(
-                "§4☠ [Немезида] " + title + " §c" + rec.name + " §6[Ур. " + rec.level + "] §fвернулся с отрядом (" + squadSize + " бойцов)!"
+                "§4☠ [Немезида] " + title + " §c" + rec.name + " §6[Ур. " + rec.level + "] §fвыследил вас с отрядом (" + squadSize + " бойцов)!"
         ));
         target.playNotifySound(SoundEvents.WARDEN_NEARBY_CLOSER, SoundSource.HOSTILE, 0.9f, 0.7f);
     }
