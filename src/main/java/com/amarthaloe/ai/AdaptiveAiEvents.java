@@ -12,25 +12,27 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.ai.util.DefaultRandomPos;
 import net.minecraft.world.entity.monster.*;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.AbstractArrow;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.item.UseAnim;
+import net.minecraft.world.entity.projectile.Arrow;
+import net.minecraft.world.item.*;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.entity.SpawnerBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -46,16 +48,15 @@ import java.util.concurrent.ConcurrentHashMap;
 @EventBusSubscriber(modid = "amarthaloe", bus = EventBusSubscriber.Bus.GAME)
 public class AdaptiveAiEvents {
 
+    public static final String TAG_LEADER = "amarthaloe_leader";
     private static final String TAG_BUFFED = "amarthaloe_ai_buffed";
-    private static final String TAG_LEADER = "amarthaloe_leader";
     private static final String TAG_PANIC_UNTIL = "amarthaloe_panic_until";
-    private static final String TAG_CAMP_STAGE = "amarthaloe_camp_stage";
-    private static final String TAG_CAMP_X = "amarthaloe_camp_x";
-    private static final String TAG_CAMP_Y = "amarthaloe_camp_y";
-    private static final String TAG_CAMP_Z = "amarthaloe_camp_z";
+
+    private record PendingArrowRain(ResourceKey<Level> dim, Vec3 targetPos, long impactTick, int arrowCount, UUID shooterId) {}
 
     private static final Map<ResourceKey<Level>, Map<BlockPos, Long>> RECENT_BLOCKS = new ConcurrentHashMap<>();
     private static final Map<ResourceKey<Level>, Map<BlockPos, Long>> TEMP_WEBS = new ConcurrentHashMap<>();
+    private static final List<PendingArrowRain> PENDING_RAINS = new ArrayList<>();
 
     private static int tickCounter = 0;
 
@@ -96,7 +97,7 @@ public class AdaptiveAiEvents {
             mob.getAttribute(Attributes.MOVEMENT_SPEED).setBaseValue(Math.min(0.36, spd));
         }
         if (mob.getAttribute(Attributes.FOLLOW_RANGE) != null) {
-            mob.getAttribute(Attributes.FOLLOW_RANGE).setBaseValue(40.0);
+            mob.getAttribute(Attributes.FOLLOW_RANGE).setBaseValue(32.0);
         }
     }
 
@@ -180,13 +181,23 @@ public class AdaptiveAiEvents {
     public static void onLivingDeath(LivingDeathEvent event) {
         if (event.getEntity().level().isClientSide()) return;
 
+        // 1. Игрок погиб от монстра
         if (event.getEntity() instanceof ServerPlayer victim && event.getSource().getEntity() instanceof Monster killer) {
             if (isEligibleVanillaMob(killer)) {
                 NemesisManager.promoteOrLevelUp(killer, victim, "одолел вас");
+
+                // Шанс 25% украсть случайный предмет (не оружие и не броню)
+                tryStealItemFromVictim(victim, killer);
+
+                // Если убил Зомби — спавним «обращённого» игрока в его невыпадаемом снаряжении
+                if (killer instanceof Zombie) {
+                    spawnConvertedZombie(victim);
+                }
             }
             return;
         }
 
+        // 2. Убит Вожак или Немезида
         if (event.getEntity() instanceof Monster deadMob && isEligibleVanillaMob(deadMob)) {
             boolean wasLeader = deadMob.getPersistentData().getBoolean(TAG_LEADER) || NemesisManager.isNemesis(deadMob);
             if (wasLeader && deadMob.level() instanceof ServerLevel sl) {
@@ -213,10 +224,77 @@ public class AdaptiveAiEvents {
         }
     }
 
+    private static void spawnConvertedZombie(ServerPlayer victim) {
+        ServerLevel sl = victim.serverLevel();
+        Zombie turned = EntityType.ZOMBIE.create(sl);
+        if (turned == null) return;
+
+        turned.moveTo(victim.getX(), victim.getY(), victim.getZ(), victim.getYRot(), victim.getXRot());
+        turned.setCustomName(Component.literal("§2Обращённый " + victim.getName().getString()));
+        turned.setCustomNameVisible(true);
+        turned.setPersistenceRequired();
+
+        // Копируем броню и оружие в руках с 0% шансом выпадения
+        for (EquipmentSlot slot : EquipmentSlot.values()) {
+            ItemStack copy = victim.getItemBySlot(slot).copy();
+            if (!copy.isEmpty()) {
+                turned.setItemSlot(slot, copy);
+                turned.setDropChance(slot, 0.0f);
+            }
+        }
+        sl.addFreshEntity(turned);
+    }
+
+    private static void tryStealItemFromVictim(ServerPlayer victim, Monster killer) {
+        if (victim.level().random.nextFloat() > 0.25f) return;
+
+        List<Integer> stealableSlots = new ArrayList<>();
+        for (int i = 0; i < victim.getInventory().items.size(); i++) {
+            ItemStack st = victim.getInventory().items.get(i);
+            if (st.isEmpty()) continue;
+            Item item = st.getItem();
+            if (item instanceof SwordItem || item instanceof AxeItem || item instanceof BowItem
+                    || item instanceof CrossbowItem || item instanceof TridentItem
+                    || item instanceof ShieldItem || item instanceof ArmorItem) {
+                continue;
+            }
+            stealableSlots.add(i);
+        }
+
+        if (stealableSlots.isEmpty()) return;
+        int chosenSlot = stealableSlots.get(victim.level().random.nextInt(stealableSlots.size()));
+        ItemStack stack = victim.getInventory().items.get(chosenSlot);
+        int amount = Math.min(stack.getCount(), 1 + victim.level().random.nextInt(3));
+        ItemStack stolen = stack.split(amount);
+
+        String mobName = killer.hasCustomName() ? killer.getCustomName().getString() : killer.getDisplayName().getString();
+        victim.sendSystemMessage(Component.literal(
+                "§e[Кража] §7" + mobName + " §fутащил у вас §6" + stolen.getHoverName().getString() + " x" + stolen.getCount() + "§f!"
+        ));
+    }
+
     @SubscribeEvent
     public static void onServerTick(ServerTickEvent.Post event) {
         tickCounter++;
 
+        // 1. Лагеря и подземные бункеры (блок за блоком)
+        SiegeCampManager.tick(event.getServer());
+
+        // 2. Ливень стрел скелетов
+        if (!PENDING_RAINS.isEmpty()) {
+            Iterator<PendingArrowRain> it = PENDING_RAINS.iterator();
+            while (it.hasNext()) {
+                PendingArrowRain rain = it.next();
+                ServerLevel sl = event.getServer().getLevel(rain.dim());
+                if (sl == null) { it.remove(); continue; }
+                if (sl.getGameTime() >= rain.impactTick()) {
+                    spawnArrowRainImpact(sl, rain);
+                    it.remove();
+                }
+            }
+        }
+
+        // 3. Очистка временной паутины и 15-секундных блоков
         if (tickCounter % 20 == 0) {
             for (ServerLevel sl : event.getServer().getAllLevels()) {
                 long now = sl.getGameTime();
@@ -227,9 +305,7 @@ public class AdaptiveAiEvents {
                 if (webs != null) {
                     webs.entrySet().removeIf(e -> {
                         if (now > e.getValue()) {
-                            if (sl.getBlockState(e.getKey()).is(Blocks.COBWEB)) {
-                                sl.removeBlock(e.getKey(), false);
-                            }
+                            if (sl.getBlockState(e.getKey()).is(Blocks.COBWEB)) sl.removeBlock(e.getKey(), false);
                             return true;
                         }
                         return false;
@@ -238,10 +314,18 @@ public class AdaptiveAiEvents {
             }
         }
 
-        if (tickCounter % 200 == 0) {
-            processSiegeBehavior(event.getServer());
+        // 4. Активное выслеживание Немезид (раз в 3 секунды)
+        if (tickCounter % 60 == 0) {
+            for (ServerLevel sl : event.getServer().getAllLevels()) {
+                for (Entity e : sl.getAllEntities()) {
+                    if (e instanceof Monster m && NemesisManager.isNemesis(m)) {
+                        NemesisManager.tickStalking(m, sl);
+                    }
+                }
+            }
         }
 
+        // 5. Возвращение Немезид из тени
         if (tickCounter % 400 == 0) {
             NemesisStorage storage = NemesisStorage.get(event.getServer());
             for (ServerPlayer sp : event.getServer().getPlayerList().getPlayers()) {
@@ -256,144 +340,26 @@ public class AdaptiveAiEvents {
         }
     }
 
-    // Скрытое строительство и поэтапное расширение базы монстров (без уведомлений игроку)
-    private static void processSiegeBehavior(net.minecraft.server.MinecraftServer server) {
-        for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
-            if (sp.isCreative() || sp.isSpectator()) continue;
-            BlockPos home = sp.getRespawnPosition();
-            if (home == null) continue;
-            ServerLevel sl = sp.serverLevel();
-            if (!sl.dimension().equals(sp.getRespawnDimension())) continue;
-
-            AABB area = new AABB(home).inflate(45.0);
-            List<Monster> nearby = sl.getEntitiesOfClass(Monster.class, area, m -> {
-                if (!isEligibleVanillaMob(m)) return false;
-                double d = Math.sqrt(m.blockPosition().distSqr(home));
-                return d >= 18.0 && d <= 45.0;
-            });
-
-            if (nearby.size() < 3) continue;
-
-            Monster leader = null;
-            for (Monster m : nearby) {
-                if (NemesisManager.isNemesis(m) || m.getPersistentData().getBoolean(TAG_LEADER)) {
-                    leader = m;
-                    break;
-                }
-            }
-            if (leader == null) {
-                leader = nearby.get(0);
-                leader.getPersistentData().putBoolean(TAG_LEADER, true);
-                leader.setCustomName(Component.literal("§6⚑ Вожак отряда"));
-                leader.setCustomNameVisible(true);
-            }
-
-            CompoundTag data = leader.getPersistentData();
-            int stage = data.getInt(TAG_CAMP_STAGE);
-
-            if (stage == 0 && nearby.size() >= 4) {
-                // Стадия 1: основание лагеря
-                int y = sl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, leader.blockPosition().getX(), leader.blockPosition().getZ());
-                BlockPos base = new BlockPos(leader.blockPosition().getX(), y, leader.blockPosition().getZ());
-                data.putInt(TAG_CAMP_X, base.getX());
-                data.putInt(TAG_CAMP_Y, base.getY());
-                data.putInt(TAG_CAMP_Z, base.getZ());
-                data.putInt(TAG_CAMP_STAGE, 1);
-                upgradeMonsterCamp(sl, base, 1);
-            } else if (stage >= 1 && stage < 4 && sl.random.nextFloat() < 0.35f) {
-                // Постепенный рост базы: Стадия 2 (стены) -> Стадия 3 (форпост) -> Стадия 4 (спавнер)
-                BlockPos base = new BlockPos(data.getInt(TAG_CAMP_X), data.getInt(TAG_CAMP_Y), data.getInt(TAG_CAMP_Z));
-                int nextStage = stage + 1;
-                data.putInt(TAG_CAMP_STAGE, nextStage);
-                upgradeMonsterCamp(sl, base, nextStage);
-            } else {
-                digTrenchOrBarricade(sl, leader.blockPosition());
-            }
+    private static void spawnArrowRainImpact(ServerLevel sl, PendingArrowRain rain) {
+        Entity owner = sl.getEntity(rain.shooterId());
+        for (int i = 0; i < rain.arrowCount(); i++) {
+            Arrow arrow = EntityType.ARROW.create(sl);
+            if (arrow == null) continue;
+            double ox = (sl.random.nextDouble() - 0.5) * 6.0;
+            double oz = (sl.random.nextDouble() - 0.5) * 6.0;
+            double oy = 14.0 + sl.random.nextDouble() * 5.0;
+            arrow.moveTo(rain.targetPos().x + ox, rain.targetPos().y + oy, rain.targetPos().z + oz, 0, 90);
+            if (owner != null) arrow.setOwner(owner);
+            arrow.setDeltaMovement((sl.random.nextDouble() - 0.5) * 0.15, -1.5 - sl.random.nextDouble() * 0.4, (sl.random.nextDouble() - 0.5) * 0.15);
+            arrow.pickup = AbstractArrow.Pickup.CREATIVE_ONLY;
+            sl.addFreshEntity(arrow);
         }
+        sl.playSound(null, BlockPos.containing(rain.targetPos()), SoundEvents.ARROW_SHOOT, SoundSource.HOSTILE, 1.0f, 0.7f);
     }
 
-    private static void digTrenchOrBarricade(ServerLevel sl, BlockPos center) {
-        int y = sl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, center.getX(), center.getZ());
-        BlockPos ground = new BlockPos(center.getX(), y - 1, center.getZ());
-        if (sl.random.nextBoolean()) {
-            Block b = sl.getBlockState(ground).getBlock();
-            if (b == Blocks.GRASS_BLOCK || b == Blocks.DIRT || b == Blocks.SAND) {
-                sl.destroyBlock(ground, false);
-                BlockPos below = ground.below();
-                if (sl.getBlockState(below).is(Blocks.DIRT)) sl.destroyBlock(below, false);
-            }
-        } else {
-            BlockPos place = ground.above();
-            if (sl.getBlockState(place).isAir()) {
-                sl.setBlockAndUpdate(place, Blocks.COBBLESTONE.defaultBlockState());
-                sl.playSound(null, place, SoundEvents.STONE_PLACE, SoundSource.HOSTILE, 0.7f, 0.8f);
-            }
-        }
-    }
-
-    private static void upgradeMonsterCamp(ServerLevel sl, BlockPos base, int stage) {
-        if (stage == 1) {
-            if (sl.getBlockState(base).isAir()) {
-                sl.setBlockAndUpdate(base, Blocks.CAMPFIRE.defaultBlockState());
-            }
-            int[][] corners = {{2, 2}, {2, -2}, {-2, 2}, {-2, -2}};
-            for (int[] off : corners) {
-                placeIfAir(sl, base.offset(off[0], 0, off[1]), Blocks.COBBLESTONE.defaultBlockState());
-                placeIfAir(sl, base.offset(off[0], 1, off[1]), Blocks.OAK_FENCE.defaultBlockState());
-            }
-        } else if (stage == 2) {
-            // Стены периметра 5x5 с проходами в центре каждой стороны
-            for (int dx = -2; dx <= 2; dx++) {
-                for (int dz = -2; dz <= 2; dz++) {
-                    if (Math.abs(dx) != 2 && Math.abs(dz) != 2) continue;
-                    if (dx == 0 || dz == 0) continue; // Проходы
-                    BlockPos p = surfaceAt(sl, base.getX() + dx, base.getZ() + dz);
-                    placeIfAir(sl, p, Blocks.COBBLESTONE.defaultBlockState());
-                }
-            }
-        } else if (stage == 3) {
-            // Расширенный укрепленный периметр 7x7 (стены высотой 2 блока + бойницы)
-            for (int dx = -3; dx <= 3; dx++) {
-                for (int dz = -3; dz <= 3; dz++) {
-                    if (Math.abs(dx) != 3 && Math.abs(dz) != 3) continue;
-                    if (Math.abs(dx) <= 1 && Math.abs(dz) == 3) continue;
-                    if (Math.abs(dz) <= 1 && Math.abs(dx) == 3) continue;
-                    BlockPos p = surfaceAt(sl, base.getX() + dx, base.getZ() + dz);
-                    Block wallBlock = sl.random.nextFloat() < 0.3f ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE;
-                    placeIfAir(sl, p, wallBlock.defaultBlockState());
-                    placeIfAir(sl, p.above(), wallBlock.defaultBlockState());
-                    if ((Math.abs(dx) == 3 && Math.abs(dz) == 3)) {
-                        placeIfAir(sl, p.above(2), Blocks.OAK_FENCE.defaultBlockState());
-                    }
-                }
-            }
-        } else if (stage == 4) {
-            // Финальная стадия: появление спавнера монстров в центре базы
-            BlockPos spawnerPos = base.offset(1, 0, 0);
-            if (sl.getBlockState(spawnerPos).isAir() || sl.getBlockState(spawnerPos).is(Blocks.CAMPFIRE)) {
-                sl.setBlockAndUpdate(spawnerPos, Blocks.SPAWNER.defaultBlockState());
-                if (sl.getBlockEntity(spawnerPos) instanceof SpawnerBlockEntity spawner) {
-                    EntityType<?> spawnType = sl.random.nextBoolean() ? EntityType.ZOMBIE : EntityType.SKELETON;
-                    spawner.setEntityId(spawnType, sl.random);
-                }
-                sl.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, spawnerPos.getX() + 0.5, spawnerPos.getY() + 1.0, spawnerPos.getZ() + 0.5, 20, 0.4, 0.4, 0.4, 0.04);
-            }
-        }
-    }
-
-    private static BlockPos surfaceAt(ServerLevel sl, int x, int z) {
-        int y = sl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
-        return new BlockPos(x, y, z);
-    }
-
-    private static void placeIfAir(ServerLevel sl, BlockPos pos, BlockState state) {
-        if (sl.getBlockState(pos).isAir()) {
-            sl.setBlockAndUpdate(pos, state);
-        }
-    }
-
+    // Радиус тревоги снижен до 25 блоков
     private static void alertSquad(Monster source, ServerPlayer target, boolean withHorn) {
-        AABB box = source.getBoundingBox().inflate(50.0);
+        AABB box = source.getBoundingBox().inflate(25.0);
         List<Monster> allies = source.level().getEntitiesOfClass(Monster.class, box, m -> m != source && isEligibleVanillaMob(m));
         int alerted = 0;
         for (Monster ally : allies) {
@@ -403,7 +369,7 @@ public class AdaptiveAiEvents {
             }
         }
         if (withHorn && alerted > 0 && source.level() instanceof ServerLevel sl) {
-            sl.playSound(null, source.blockPosition(), SoundEvents.RAID_HORN.value(), SoundSource.HOSTILE, 0.9f, 1.1f);
+            sl.playSound(null, source.blockPosition(), SoundEvents.RAID_HORN.value(), SoundSource.HOSTILE, 0.85f, 1.1f);
             sl.sendParticles(ParticleTypes.ANGRY_VILLAGER, source.getX(), source.getY() + 2.0, source.getZ(), 8, 0.4, 0.3, 0.4, 0.05);
         }
     }
@@ -414,6 +380,7 @@ public class AdaptiveAiEvents {
         private int lungeCooldown = 30;
         private int specialCooldown = 40;
         private int dodgeCooldown = 0;
+        private int barricadeCooldown = 120;
         private int tacticalCooldown = 0;
         private boolean hasAlerted = false;
 
@@ -435,6 +402,7 @@ public class AdaptiveAiEvents {
             if (lungeCooldown > 0) lungeCooldown--;
             if (specialCooldown > 0) specialCooldown--;
             if (dodgeCooldown > 0) dodgeCooldown--;
+            if (barricadeCooldown > 0) barricadeCooldown--;
             if (tacticalCooldown > 0) tacticalCooldown--;
 
             double dist = mob.distanceTo(sp);
@@ -508,7 +476,13 @@ public class AdaptiveAiEvents {
 
             interactWithEnvironment(sl, mob);
 
-            // Паук: низкий шанс (20%) плюнуть временной паутиной
+            // Постройка баррикады-укрытия (только в пределах 2 блоков и по прямой видимости, не сквозь стены!)
+            if (barricadeCooldown <= 0 && dist > 8.0 && dist < 20.0 && (sp.isUsingItem() || hpRatio < 0.5f)) {
+                tryPlaceReachableBarricade(sl, mob, sp);
+                barricadeCooldown = 200;
+            }
+
+            // Паук: 20% шанс временной паутины
             if (mob instanceof Spider && specialCooldown <= 0 && dist >= 3.5 && dist <= 9.0) {
                 if (sl.random.nextFloat() < 0.20f) {
                     BlockPos feet = sp.blockPosition();
@@ -523,7 +497,16 @@ public class AdaptiveAiEvents {
                 }
             }
 
+            // Скелеты: суператака «Ливень стрел» (если рядом 2+ скелета) + отскок вблизи
             if (isRangedMob(mob)) {
+                if (mob instanceof AbstractSkeleton && specialCooldown <= 0 && dist >= 8.0 && dist <= 24.0 && sl.canSeeSky(sp.blockPosition())) {
+                    List<AbstractSkeleton> squad = sl.getEntitiesOfClass(AbstractSkeleton.class, mob.getBoundingBox().inflate(10.0));
+                    if (squad.size() >= 2 && sl.random.nextFloat() < 0.35f) {
+                        triggerArrowRain(sl, squad, sp);
+                        specialCooldown = 240;
+                        return;
+                    }
+                }
                 if (dist < 6.0) {
                     if (specialCooldown <= 0 && mob.onGround()) {
                         Vec3 away = mob.position().subtract(sp.position()).normalize();
@@ -552,6 +535,44 @@ public class AdaptiveAiEvents {
             }
         }
 
+        private void triggerArrowRain(ServerLevel sl, List<AbstractSkeleton> squad, ServerPlayer target) {
+            int count = Math.min(18, squad.size() * 5);
+            for (AbstractSkeleton sk : squad) {
+                sk.swing(InteractionHand.MAIN_HAND);
+                sl.sendParticles(ParticleTypes.CRIT, sk.getX(), sk.getY() + 2.0, sk.getZ(), 6, 0.2, 0.2, 0.2, 0.05);
+                // Визуальный выстрел стрелы в небо для натуральности
+                Arrow skyArrow = EntityType.ARROW.create(sl);
+                if (skyArrow != null) {
+                    skyArrow.moveTo(sk.getX(), sk.getEyeY(), sk.getZ(), 0, -85);
+                    skyArrow.setDeltaMovement((sl.random.nextDouble() - 0.5) * 0.1, 1.8, (sl.random.nextDouble() - 0.5) * 0.1);
+                    skyArrow.pickup = AbstractArrow.Pickup.CREATIVE_ONLY;
+                    sl.addFreshEntity(skyArrow);
+                }
+            }
+            sl.playSound(null, mob.blockPosition(), SoundEvents.CROSSBOW_LOADING_END.value(), SoundSource.HOSTILE, 1.1f, 0.8f);
+            // Падение стрел через 1.6 секунды (32 тика) в предсказанную точку
+            Vec3 impactPos = target.position().add(target.getDeltaMovement().scale(12.0));
+            PENDING_RAINS.add(new PendingArrowRain(sl.dimension(), impactPos, sl.getGameTime() + 32L, count, mob.getUUID()));
+        }
+
+        private void tryPlaceReachableBarricade(ServerLevel sl, Monster mob, ServerPlayer sp) {
+            Vec3 toPlayer = sp.position().subtract(mob.position()).normalize();
+            BlockPos front = BlockPos.containing(mob.position().add(toPlayer.scale(1.5)));
+            if (mob.blockPosition().distSqr(front) > 4.5) return; // Строго в пределах 2 блоков
+            if (!sl.getBlockState(front).isAir() || sl.getBlockState(front.below()).isAir()) return;
+
+            // Проверка прямой видимости (чтобы не ставить блоки сквозь стены)
+            HitResult hit = sl.clip(new ClipContext(
+                    mob.getEyePosition(), Vec3.atCenterOf(front),
+                    ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mob
+            ));
+            if (hit.getType() != HitResult.Type.MISS) return;
+
+            mob.swing(InteractionHand.MAIN_HAND);
+            sl.setBlockAndUpdate(front, Blocks.COBBLESTONE.defaultBlockState());
+            sl.playSound(null, front, SoundEvents.STONE_PLACE, SoundSource.HOSTILE, 0.7f, 0.9f);
+        }
+
         private void interactWithEnvironment(ServerLevel sl, Monster mob) {
             BlockPos center = mob.blockPosition();
             Map<BlockPos, Long> recent = RECENT_BLOCKS.get(sl.dimension());
@@ -565,11 +586,13 @@ public class AdaptiveAiEvents {
                         if (st.isAir()) continue;
 
                         if (isTorchBlock(st.getBlock())) {
+                            mob.swing(InteractionHand.MAIN_HAND);
                             sl.destroyBlock(pos, true);
                             return;
                         }
 
                         if (recent != null && recent.getOrDefault(pos, 0L) > now && st.getDestroySpeed(sl, pos) >= 0) {
+                            mob.swing(InteractionHand.MAIN_HAND);
                             sl.destroyBlock(pos, true);
                             recent.remove(pos);
                             return;
