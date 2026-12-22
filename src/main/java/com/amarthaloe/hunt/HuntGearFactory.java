@@ -1,0 +1,141 @@
+package com.amarthaloe.hunt;
+
+import net.minecraft.core.Holder;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.EquipmentSlotGroup;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.armortrim.ArmorTrim;
+import net.minecraft.world.item.armortrim.TrimMaterial;
+import net.minecraft.world.item.armortrim.TrimPattern;
+import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.item.component.DyedItemColor;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
+import net.minecraft.world.item.component.ItemLore;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+public class HuntGearFactory {
+
+    public static final String TAG_ELEMENT = "amarthaloe_hunt_element";
+    public static final String TAG_KIND = "amarthaloe_hunt_kind";
+
+    public static int[] getArmorCost(EquipmentSlot slot) {
+        // {COMMON, UNCOMMON, RARE, RELIC}
+        return switch (slot) {
+            case HEAD, FEET -> new int[]{4, 2, 0, 0};
+            case LEGS -> new int[]{6, 3, 1, 0};
+            case CHEST -> new int[]{8, 4, 2, 0};
+            default -> new int[]{4, 2, 0, 0};
+        };
+    }
+
+    public static int[] getWeaponCost() {
+        return new int[]{6, 4, 3, 1};
+    }
+
+    public static ItemStack createArmor(RegistryAccess access, HuntElement elem, EquipmentSlot slot) {
+        Item base;
+        String slotRu;
+        double armorVal;
+        int durability;
+
+        switch (slot) {
+            case HEAD -> { base = Items.LEATHER_HELMET; slotRu = "Шлем"; armorVal = 3.5; durability = 520; }
+            case CHEST -> { base = Items.LEATHER_CHESTPLATE; slotRu = "Нагрудник"; armorVal = 8.5; durability = 760; }
+            case LEGS -> { base = Items.LEATHER_LEGGINGS; slotRu = "Поножи"; armorVal = 6.5; durability = 700; }
+            default -> { base = Items.LEATHER_BOOTS; slotRu = "Ботинки"; armorVal = 3.5; durability = 580; }
+        }
+
+        ItemStack stack = new ItemStack(base);
+        stack.set(DataComponents.CUSTOM_NAME,
+                Component.literal(elem.colorCode + elem.displayName + " " + slotRu).withStyle(s -> s.withItalic(false)));
+        stack.set(DataComponents.DYED_COLOR, new DyedItemColor(elem.rgbColor, false));
+        stack.set(DataComponents.MAX_DAMAGE, durability);
+
+        // Кузнечная отделка для уникального внешнего вида
+        Optional<Holder.Reference<TrimMaterial>> mat = access.registryOrThrow(Registries.TRIM_MATERIAL).getHolder(elem.trimMaterial);
+        Optional<Holder.Reference<TrimPattern>> pat = access.registryOrThrow(Registries.TRIM_PATTERN).getHolder(elem.trimPattern);
+        if (mat.isPresent() && pat.isPresent()) {
+            stack.set(DataComponents.TRIM, new ArmorTrim(mat.get(), pat.get()));
+        }
+
+        EquipmentSlotGroup group = EquipmentSlotGroup.bySlot(slot);
+        ItemAttributeModifiers mods = ItemAttributeModifiers.builder()
+                .add(Attributes.ARMOR, new AttributeModifier(
+                        ResourceLocation.fromNamespaceAndPath("amarthaloe", "hunt_armor_" + slot.getName()),
+                        armorVal, AttributeModifier.Operation.ADD_VALUE), group)
+                .add(Attributes.ARMOR_TOUGHNESS, new AttributeModifier(
+                        ResourceLocation.fromNamespaceAndPath("amarthaloe", "hunt_tough_" + slot.getName()),
+                        2.5, AttributeModifier.Operation.ADD_VALUE), group)
+                .build();
+        stack.set(DataComponents.ATTRIBUTE_MODIFIERS, mods);
+
+        List<Component> lore = new ArrayList<>();
+        lore.add(Component.literal("§7Комплект охотника: " + elem.colorCode + elem.displayName).withStyle(s -> s.withItalic(false)));
+        lore.add(Component.literal("§8(2/4) §7-40% урона от мобов этой стихии").withStyle(s -> s.withItalic(false)));
+        lore.add(Component.literal("§8(4/4) §7Иммунитет к эффекту стихии").withStyle(s -> s.withItalic(false)));
+        stack.set(DataComponents.LORE, new ItemLore(lore));
+
+        CompoundTag tag = new CompoundTag();
+        tag.putString(TAG_ELEMENT, elem.name());
+        tag.putString(TAG_KIND, "armor");
+        stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
+
+        return stack;
+    }
+
+    public static ItemStack createWeapon(HuntElement elem) {
+        ItemStack stack = new ItemStack(elem.weaponBase);
+        stack.set(DataComponents.CUSTOM_NAME,
+                Component.literal(elem.colorCode + "★ " + elem.weaponName).withStyle(s -> s.withItalic(false)));
+        stack.set(DataComponents.MAX_DAMAGE, 1850);
+        stack.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true);
+
+        double dmg = (elem == HuntElement.THUNDER) ? 10.5 : 8.5;
+        double spd = (elem == HuntElement.THUNDER) ? -2.9 : -2.3;
+
+        ItemAttributeModifiers mods = ItemAttributeModifiers.builder()
+                .add(Attributes.ATTACK_DAMAGE, new AttributeModifier(
+                        ResourceLocation.fromNamespaceAndPath("amarthaloe", "hunt_weapon_dmg"),
+                        dmg, AttributeModifier.Operation.ADD_VALUE), EquipmentSlotGroup.MAINHAND)
+                .add(Attributes.ATTACK_SPEED, new AttributeModifier(
+                        ResourceLocation.fromNamespaceAndPath("amarthaloe", "hunt_weapon_spd"),
+                        spd, AttributeModifier.Operation.ADD_VALUE), EquipmentSlotGroup.MAINHAND)
+                .build();
+        stack.set(DataComponents.ATTRIBUTE_MODIFIERS, mods);
+
+        List<Component> lore = new ArrayList<>();
+        lore.add(Component.literal("§7Стихия: " + elem.colorCode + elem.displayName).withStyle(s -> s.withItalic(false)));
+        lore.add(Component.literal("§eЭффект: §f" + elem.weaponDesc).withStyle(s -> s.withItalic(false)));
+        lore.add(Component.literal("§8Перезарядка эффекта: 2 сек.").withStyle(s -> s.withItalic(false)));
+        stack.set(DataComponents.LORE, new ItemLore(lore));
+
+        CompoundTag tag = new CompoundTag();
+        tag.putString(TAG_ELEMENT, elem.name());
+        tag.putString(TAG_KIND, "weapon");
+        stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
+
+        return stack;
+    }
+
+    public static HuntElement getItemElement(ItemStack stack, String expectedKind) {
+        if (stack.isEmpty()) return null;
+        CustomData cd = stack.get(DataComponents.CUSTOM_DATA);
+        if (cd == null) return null;
+        CompoundTag tag = cd.copyTag();
+        if (!expectedKind.equals(tag.getString(TAG_KIND))) return null;
+        return HuntElement.byName(tag.getString(TAG_ELEMENT));
+    }
+}
