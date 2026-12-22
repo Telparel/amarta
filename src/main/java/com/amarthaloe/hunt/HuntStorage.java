@@ -14,44 +14,66 @@ public class HuntStorage extends SavedData {
 
     public static class HuntProfile {
         public final Map<String, Integer> materials = new LinkedHashMap<>();
-        public final Map<String, Integer> elementKills = new LinkedHashMap<>();
+        public final Map<String, Integer> comboKills = new LinkedHashMap<>();
         public int totalHunts = 0;
         public int craftsDone = 0;
         public float biggestScale = 0.0f;
 
-        public int getMaterial(HuntElement e, HuntElement.TrophyRarity r) {
-            return materials.getOrDefault(HuntElement.materialKey(e, r), 0);
+        public int getMaterial(HuntSpecies s, HuntElement e, HuntElement.TrophyRarity r) {
+            return materials.getOrDefault(HuntElement.materialKey(s, e, r), 0);
         }
 
-        public void addMaterial(HuntElement e, HuntElement.TrophyRarity r, int amount) {
-            String key = HuntElement.materialKey(e, r);
+        public void addMaterial(HuntSpecies s, HuntElement e, HuntElement.TrophyRarity r, int amount) {
+            String key = HuntElement.materialKey(s, e, r);
             int next = Math.max(0, materials.getOrDefault(key, 0) + amount);
             if (next == 0) materials.remove(key);
             else materials.put(key, next);
         }
 
-        public boolean consumeMaterials(HuntElement e, int common, int uncommon, int rare, int relic) {
-            if (getMaterial(e, HuntElement.TrophyRarity.COMMON) < common) return false;
-            if (getMaterial(e, HuntElement.TrophyRarity.UNCOMMON) < uncommon) return false;
-            if (getMaterial(e, HuntElement.TrophyRarity.RARE) < rare) return false;
-            if (getMaterial(e, HuntElement.TrophyRarity.RELIC) < relic) return false;
+        public boolean consumeMaterials(HuntSpecies s, HuntElement e, int common, int uncommon, int rare, int relic) {
+            if (getMaterial(s, e, HuntElement.TrophyRarity.COMMON) < common) return false;
+            if (getMaterial(s, e, HuntElement.TrophyRarity.UNCOMMON) < uncommon) return false;
+            if (getMaterial(s, e, HuntElement.TrophyRarity.RARE) < rare) return false;
+            if (getMaterial(s, e, HuntElement.TrophyRarity.RELIC) < relic) return false;
 
-            addMaterial(e, HuntElement.TrophyRarity.COMMON, -common);
-            addMaterial(e, HuntElement.TrophyRarity.UNCOMMON, -uncommon);
-            addMaterial(e, HuntElement.TrophyRarity.RARE, -rare);
-            addMaterial(e, HuntElement.TrophyRarity.RELIC, -relic);
+            addMaterial(s, e, HuntElement.TrophyRarity.COMMON, -common);
+            addMaterial(s, e, HuntElement.TrophyRarity.UNCOMMON, -uncommon);
+            addMaterial(s, e, HuntElement.TrophyRarity.RARE, -rare);
+            addMaterial(s, e, HuntElement.TrophyRarity.RELIC, -relic);
             return true;
         }
 
+        public void addKill(HuntSpecies s, HuntElement e) {
+            String key = HuntElement.comboKey(s, e);
+            comboKills.put(key, comboKills.getOrDefault(key, 0) + 1);
+            totalHunts++;
+        }
+
+        public int getComboKills(HuntSpecies s, HuntElement e) {
+            return comboKills.getOrDefault(HuntElement.comboKey(s, e), 0);
+        }
+
+        public int getSpeciesKills(HuntSpecies s) {
+            int sum = 0;
+            for (HuntElement e : HuntElement.values()) {
+                sum += getComboKills(s, e);
+            }
+            return sum;
+        }
+
         public int getElementKills(HuntElement e) {
-            return elementKills.getOrDefault(e.name(), 0);
+            int sum = 0;
+            for (HuntSpecies s : HuntSpecies.values()) {
+                sum += getComboKills(s, e);
+            }
+            return sum;
         }
 
         public String getRankName() {
-            if (totalHunts >= 100) return "§6§lЛегенда Охоты";
-            if (totalHunts >= 50)  return "§cМастер-Охотник";
-            if (totalHunts >= 20)  return "§bОпытный Охотник";
-            if (totalHunts >= 5)   return "§aСледопыт";
+            if (totalHunts >= 150) return "§6§lЛегенда Охоты";
+            if (totalHunts >= 75)  return "§cМастер-Охотник";
+            if (totalHunts >= 30)  return "§bОпытный Охотник";
+            if (totalHunts >= 10)  return "§aСледопыт";
             return "§7Новичок";
         }
 
@@ -75,10 +97,10 @@ public class HuntStorage extends SavedData {
             t.put("materials", matTag);
 
             CompoundTag killTag = new CompoundTag();
-            for (String k : elementKills.keySet()) {
-                killTag.putInt(k, elementKills.get(k));
+            for (String k : comboKills.keySet()) {
+                killTag.putInt(k, comboKills.get(k));
             }
-            t.put("elementKills", killTag);
+            t.put("comboKills", killTag);
             return t;
         }
 
@@ -94,10 +116,10 @@ public class HuntStorage extends SavedData {
                     p.materials.put(k, matTag.getInt(k));
                 }
             }
-            if (t.contains("elementKills")) {
-                CompoundTag killTag = t.getCompound("elementKills");
+            if (t.contains("comboKills")) {
+                CompoundTag killTag = t.getCompound("comboKills");
                 for (String k : killTag.getAllKeys()) {
-                    p.elementKills.put(k, killTag.getInt(k));
+                    p.comboKills.put(k, killTag.getInt(k));
                 }
             }
             return p;
