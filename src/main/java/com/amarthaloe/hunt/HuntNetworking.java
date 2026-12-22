@@ -83,40 +83,42 @@ public class HuntNetworking {
             HuntStorage storage = HuntStorage.get(sp.server);
             HuntStorage.HuntProfile profile = storage.getProfile(sp.getUUID());
 
-            switch (payload.action()) {
-                case "REQ_SYNC" -> syncToPlayer(sp);
-                case "CRAFT_ARMOR" -> {
-                    HuntElement elem = HuntElement.byName(payload.arg1());
-                    EquipmentSlot slot = parseArmorSlot(payload.arg2());
-                    if (elem == null || slot == null) return;
+            if ("REQ_SYNC".equals(payload.action())) {
+                syncToPlayer(sp);
+                return;
+            }
 
-                    int[] cost = HuntGearFactory.getArmorCost(slot);
-                    if (profile.consumeMaterials(elem, cost[0], cost[1], cost[2], cost[3])) {
-                        ItemStack crafted = HuntGearFactory.createArmor(sp.registryAccess(), elem, slot);
-                        if (!sp.getInventory().add(crafted)) sp.drop(crafted, false);
-                        profile.craftsDone++;
-                        storage.markUpdated();
-                        sp.level().playSound(null, sp.blockPosition(), SoundEvents.ANVIL_USE, SoundSource.PLAYERS, 0.8f, 1.15f);
-                        sp.sendSystemMessage(Component.literal("§6[Охота] §aВы выковали ").append(crafted.getHoverName()).append("§a!"));
-                        syncToPlayer(sp);
-                    }
-                }
-                case "CRAFT_WEAPON" -> {
-                    HuntElement elem = HuntElement.byName(payload.arg1());
-                    if (elem == null) return;
+            String[] parts = payload.arg1().split(":");
+            if (parts.length != 2) return;
+            HuntSpecies species = HuntSpecies.byName(parts[0]);
+            HuntElement elem = HuntElement.byName(parts[1]);
+            if (species == null || elem == null) return;
 
-                    int[] cost = HuntGearFactory.getWeaponCost();
-                    if (profile.consumeMaterials(elem, cost[0], cost[1], cost[2], cost[3])) {
-                        ItemStack crafted = HuntGearFactory.createWeapon(elem);
-                        if (!sp.getInventory().add(crafted)) sp.drop(crafted, false);
-                        profile.craftsDone++;
-                        storage.markUpdated();
-                        sp.level().playSound(null, sp.blockPosition(), SoundEvents.ANVIL_USE, SoundSource.PLAYERS, 0.9f, 1.0f);
-                        sp.sendSystemMessage(Component.literal("§6[Охота] §aВы выковали ").append(crafted.getHoverName()).append("§a!"));
-                        syncToPlayer(sp);
-                    }
+            if ("CRAFT_ARMOR".equals(payload.action())) {
+                EquipmentSlot slot = parseArmorSlot(payload.arg2());
+                if (slot == null) return;
+
+                int[] cost = HuntGearFactory.getArmorCost(slot);
+                if (profile.consumeMaterials(species, elem, cost[0], cost[1], cost[2], cost[3])) {
+                    ItemStack crafted = HuntGearFactory.createArmor(sp.registryAccess(), species, elem, slot);
+                    if (!sp.getInventory().add(crafted)) sp.drop(crafted, false);
+                    profile.craftsDone++;
+                    storage.markUpdated();
+                    sp.level().playSound(null, sp.blockPosition(), SoundEvents.ANVIL_USE, SoundSource.PLAYERS, 0.8f, 1.15f);
+                    sp.sendSystemMessage(Component.literal("§6[Охота] §aВы выковали ").append(crafted.getHoverName()).append("§a!"));
+                    syncToPlayer(sp);
                 }
-                default -> {}
+            } else if ("CRAFT_WEAPON".equals(payload.action())) {
+                int[] cost = HuntGearFactory.getWeaponCost();
+                if (profile.consumeMaterials(species, elem, cost[0], cost[1], cost[2], cost[3])) {
+                    ItemStack crafted = HuntGearFactory.createWeapon(species, elem);
+                    if (!sp.getInventory().add(crafted)) sp.drop(crafted, false);
+                    profile.craftsDone++;
+                    storage.markUpdated();
+                    sp.level().playSound(null, sp.blockPosition(), SoundEvents.ANVIL_USE, SoundSource.PLAYERS, 0.9f, 1.0f);
+                    sp.sendSystemMessage(Component.literal("§6[Охота] §aВы выковали ").append(crafted.getHoverName()).append("§a!"));
+                    syncToPlayer(sp);
+                }
             }
         });
     }
