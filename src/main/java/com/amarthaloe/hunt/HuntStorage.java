@@ -7,6 +7,7 @@ import net.minecraft.world.level.saveddata.SavedData;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -30,33 +31,39 @@ public class HuntStorage extends SavedData {
             else materials.put(key, next);
         }
 
-        public boolean consumeMaterials(HuntSpecies s, HuntElement e, int common, int uncommon, int rare, int relic) {
-            if (getMaterial(s, e, HuntElement.TrophyRarity.COMMON) < common) return false;
-            if (getMaterial(s, e, HuntElement.TrophyRarity.UNCOMMON) < uncommon) return false;
-            if (getMaterial(s, e, HuntElement.TrophyRarity.RARE) < rare) return false;
-            if (getMaterial(s, e, HuntElement.TrophyRarity.RELIC) < relic) return false;
-
-            addMaterial(s, e, HuntElement.TrophyRarity.COMMON, -common);
-            addMaterial(s, e, HuntElement.TrophyRarity.UNCOMMON, -uncommon);
-            addMaterial(s, e, HuntElement.TrophyRarity.RARE, -rare);
-            addMaterial(s, e, HuntElement.TrophyRarity.RELIC, -relic);
+        public boolean hasMaterials(HuntSpecies s, HuntElement e, int[] cost) {
+            HuntElement.TrophyRarity[] rarities = HuntElement.TrophyRarity.values();
+            for (int i = 0; i < rarities.length && i < cost.length; i++) {
+                if (getMaterial(s, e, rarities[i]) < cost[i]) return false;
+            }
             return true;
         }
 
-        public void addKill(HuntSpecies s, HuntElement e) {
-            String key = HuntElement.comboKey(s, e);
+        public boolean consumeMaterials(HuntSpecies s, HuntElement e, int[] cost) {
+            if (!hasMaterials(s, e, cost)) return false;
+            HuntElement.TrophyRarity[] rarities = HuntElement.TrophyRarity.values();
+            for (int i = 0; i < rarities.length && i < cost.length; i++) {
+                if (cost[i] > 0) addMaterial(s, e, rarities[i], -cost[i]);
+            }
+            return true;
+        }
+
+        public void addKill(HuntSpecies s, HuntElement e, HuntTier tier) {
+            String key = HuntElement.comboKey(s, e, tier);
             comboKills.put(key, comboKills.getOrDefault(key, 0) + 1);
             totalHunts++;
         }
 
-        public int getComboKills(HuntSpecies s, HuntElement e) {
-            return comboKills.getOrDefault(HuntElement.comboKey(s, e), 0);
+        public int getComboKills(HuntSpecies s, HuntElement e, HuntTier tier) {
+            return comboKills.getOrDefault(HuntElement.comboKey(s, e, tier), 0);
         }
 
         public int getSpeciesKills(HuntSpecies s) {
             int sum = 0;
             for (HuntElement e : HuntElement.values()) {
-                sum += getComboKills(s, e);
+                for (HuntTier t : HuntTier.values()) {
+                    sum += getComboKills(s, e, t);
+                }
             }
             return sum;
         }
@@ -64,23 +71,37 @@ public class HuntStorage extends SavedData {
         public int getElementKills(HuntElement e) {
             int sum = 0;
             for (HuntSpecies s : HuntSpecies.values()) {
-                sum += getComboKills(s, e);
+                for (HuntTier t : HuntTier.values()) {
+                    sum += getComboKills(s, e, t);
+                }
+            }
+            return sum;
+        }
+
+        public int getTierKills(HuntTier tier) {
+            int sum = 0;
+            for (HuntSpecies s : HuntSpecies.values()) {
+                for (HuntElement e : HuntElement.values()) {
+                    sum += getComboKills(s, e, tier);
+                }
             }
             return sum;
         }
 
         public String getRankName() {
-            if (totalHunts >= 150) return "§6§lЛегенда Охоты";
-            if (totalHunts >= 75)  return "§cМастер-Охотник";
-            if (totalHunts >= 30)  return "§bОпытный Охотник";
+            if (totalHunts >= 200) return "§4§lПовелитель Охоты";
+            if (totalHunts >= 120) return "§6§lЛегенда Охоты";
+            if (totalHunts >= 60)  return "§cМастер-Охотник";
+            if (totalHunts >= 25)  return "§bОпытный Охотник";
             if (totalHunts >= 10)  return "§aСледопыт";
             return "§7Новичок";
         }
 
         public String getCrownLabel() {
-            if (biggestScale >= 1.22f) return "§6★ Золотая корона (" + String.format("%.2fx", biggestScale) + ")";
-            if (biggestScale >= 1.15f) return "§f☆ Серебряная корона (" + String.format("%.2fx", biggestScale) + ")";
-            if (biggestScale > 0.0f)   return "§7Нет короны (" + String.format("%.2fx", biggestScale) + ")";
+            if (biggestScale >= 1.35f) return "§4♛ Архи-корона (" + String.format(Locale.ROOT, "%.2fx", biggestScale) + ")";
+            if (biggestScale >= 1.22f) return "§6★ Золотая корона (" + String.format(Locale.ROOT, "%.2fx", biggestScale) + ")";
+            if (biggestScale >= 1.15f) return "§f☆ Серебряная корона (" + String.format(Locale.ROOT, "%.2fx", biggestScale) + ")";
+            if (biggestScale > 0.0f)   return "§7Нет короны (" + String.format(Locale.ROOT, "%.2fx", biggestScale) + ")";
             return "§8Нет данных";
         }
 
